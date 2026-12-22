@@ -395,22 +395,22 @@ public:
         return functor_ptr( const_cast<function_buffer_base &>( buffer ) );
     }
 
-	template <typename F>
+    template <typename F>
     PSI_FUNCTIONOID_GCC16_MODREF_WORKAROUND static void assign( F && functor, function_buffer_base & out_buffer, OriginalAllocator source_allocator )
     {
-        auto constexpr does_not_need_guard
-        {
-            std::is_nothrow_copy_constructible_v<Functor          > &&
-            std::is_nothrow_copy_constructible_v<OriginalAllocator>
-        };
+        wrapper_allocator_t   full_allocator     { source_allocator };
+        allocator_allocator_t allocator_allocator{ source_allocator };
 
-        using guard_t = std::conditional_t
-        <
-            does_not_need_guard,
-			functor_and_allocator_t *,
-			std::unique_ptr<functor_and_allocator_t>
-        >;
-        assign_aux<guard_t>( std::forward<F>( functor ), out_buffer, source_allocator );
+        construction_guard guard{ full_allocator, source_allocator, full_allocator.allocate( 1 ) };
+        std::remove_reference_t<Functor> * const p_functor_placeholder  { guard.p_storage };
+        OriginalAllocator                * const p_allocator_placeholder{ guard.p_storage };
+
+        std::allocator_traits<OriginalAllocator    >::construct( source_allocator   , p_functor_placeholder  , std::forward<F>( functor ) );
+        guard.p_functor = p_functor_placeholder;
+        std::allocator_traits<allocator_allocator_t>::construct( allocator_allocator, p_allocator_placeholder, source_allocator           );
+
+        out_buffer.trivial_heap_obj.ptr = guard.p_storage;
+        guard.p_storage = nullptr;
     }
 #if BOOST_MSVC // Bogus heap-overflow failure w/ VS 16.10 in implicit memcpy of OriginalAllocator{ in_functor_and_allocator.allocator() }
     __declspec( no_sanitize_address )
@@ -442,26 +442,26 @@ public:
     }
 
 private:
-    template <typename Guard>
-    static functor_and_allocator_t * release( Guard                   &       guard   ) { return guard.release(); }
-    static functor_and_allocator_t * release( functor_and_allocator_t * const pointer ) { return pointer        ; }
-
-    template <typename Guard, typename F>
-    static void assign_aux( F && functor, function_buffer_base & out_buffer, OriginalAllocator source_allocator )
+    /// Undoes a partly done assign(): destroys the functor if it has been
+    /// constructed and returns the storage to the allocator it came from. The
+    /// functor_and_allocator_t as a whole is never constructed so it must not be
+    /// destroyed or deleted as one.
+    struct construction_guard
     {
-        wrapper_allocator_t   full_allocator     { source_allocator };
-        allocator_allocator_t allocator_allocator{ source_allocator };
+        wrapper_allocator_t     & storage_allocator;
+        OriginalAllocator       & functor_allocator;
+        functor_and_allocator_t * p_storage; ///< null once ownership is handed over
+        Functor                 * p_functor{ nullptr };
 
-        Guard                                    p_placeholder          { full_allocator.allocate( 1 ) };
-        std::remove_reference_t<Functor> * const p_functor_placeholder  { &*p_placeholder };
-        OriginalAllocator                * const p_allocator_placeholder{ &*p_placeholder };
-
-        std::allocator_traits<OriginalAllocator    >::construct( source_allocator   , p_functor_placeholder  , std::forward<F>( functor ) );
-        std::allocator_traits<allocator_allocator_t>::construct( allocator_allocator, p_allocator_placeholder, source_allocator           );
-
-        //...zzz...functor_ptr( out_buffer ) = release( p_placeholder );
-        out_buffer.trivial_heap_obj.ptr = release( p_placeholder );
-    }
+        ~construction_guard()
+        {
+            if ( !p_storage )
+                return;
+            if ( p_functor )
+                std::allocator_traits<OriginalAllocator>::destroy( functor_allocator, p_functor );
+            storage_allocator.deallocate( p_storage, 1 );
+        }
+    }; // struct construction_guard
 }; // struct manager_generic
 
 // Helper metafunction for retrieving an appropriate functor manager.

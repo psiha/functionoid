@@ -12,6 +12,7 @@ add_executable( functionoid_smoke
     callable_invoke_test.cpp
     nested_callable_test.cpp
     concurrent_reads_test.cpp
+    callable_exception_safety_test.cpp
 )
 target_link_libraries( functionoid_smoke PRIVATE GTest::gtest_main Psi::Functionoid )
 
