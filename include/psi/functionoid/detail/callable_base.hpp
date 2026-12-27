@@ -32,6 +32,7 @@
 #include <cstring>
 #include <memory>
 #include <type_traits>
+#include <utility>
 //------------------------------------------------------------------------------
 namespace boost
 {
@@ -1041,6 +1042,12 @@ protected:
 	template <typename FunctionObj>
 	static bool constexpr is_a_callable{ std::is_base_of_v<callable_tag, std::remove_const_t<std::remove_reference_t<FunctionObj>>> };
 
+	/// Whether taking over the target of another callable cannot throw. It
+	/// depends on the support levels of the source's Traits (a callable with
+	/// different Traits is always copied, also when it is an rvalue).
+	template <typename Callable>
+	static bool constexpr is_nothrow_callable_source{ noexcept( std::declval<callable_base &>().assign_functionoid_direct( std::declval<Callable>(), std::declval<vtable const &>() ) ) };
+
 	// Assignment from another functionoid.
 	template <bool direct, typename EmptyHandler, typename FunctionObj, typename Allocator>
 		requires is_a_callable<FunctionObj>
@@ -1108,7 +1115,7 @@ protected:
 			// here.
 			//                                    (02.11.2010.) (Domagoj Saric)
 			BOOST_ASSERT( this->vtable_slot( std::memory_order_relaxed ) == &empty_handler_vtable || /*just being constructed/inside a no_eh_state_construction_trick constructor in a debug build:*/ this->vtable_slot( std::memory_order_relaxed ) == invalid_ptr );
-			using functor_manager = detail::functor_manager<std::remove_reference_t<FunctionObj>, Allocator, buffer>;
+			using functor_manager = detail::functor_manager<std::remove_cvref_t<FunctionObj>, Allocator, buffer>;
 			functor_manager::assign( std::forward<FunctionObj>( f ), this->functor_, a );
 			this->store_vtable( functor_vtable, publish );
 		}
@@ -1134,11 +1141,14 @@ protected:
 	/// allocated targets can be assigned directly because they have a
 	/// nothrow swap operation.
 	///                               (28.10.2010.) (Domagoj Saric)
+	///   The target is always constructed, never assigned: its (possibly
+	/// missing) assignment operators do not matter.
 	template <typename F>
 	static bool constexpr has_no_fail_assignment
 	{
-		functor_traits<F, buffer>::allowsSmallObjectOptimization &&
-		std::is_nothrow_assignable_v<std::remove_reference_t<F>, F>
+		functor_traits<std::remove_cvref_t<F>, buffer>::allowsSmallObjectOptimization &&
+		std::is_nothrow_constructible_v     <std::remove_cvref_t<F>, F> &&
+		std::is_nothrow_move_constructible_v<std::remove_cvref_t<F>>
 	};
 
 	template <typename EmptyHandler, typename F, typename Allocator>
@@ -1147,15 +1157,46 @@ protected:
 	(
 		F               &&      f,
 		vtable    const &       functor_vtable,
-		vtable    const &     /*empty_handler_vtable*/,
+		vtable    const &       empty_handler_vtable,
 		Allocator         const a,
 		publish_order     const publish = {}
 	) noexcept
 	{
-		using functor_manager = functor_manager<F, Allocator, buffer>;
-		this->destroy();
-		functor_manager::assign( std::forward<F>( f ), this->functor_, a );
-		this->store_vtable( functor_vtable, publish );
+		using functor         = std::remove_cvref_t<F>;
+		using functor_manager = functor_manager<functor, Allocator, buffer>;
+		// f may be the current target or be owned by it (a continuation stored in
+		// a node which only the current target keeps alive): take the new target
+		// out first.
+		functor new_target( std::forward<F>( f ) );
+		auto const store_new_target
+		{
+			[ & ]() noexcept
+			{
+				functor_manager::assign( std::move( new_target ), this->functor_, a );
+				this->store_vtable( functor_vtable, publish );
+			}
+		};
+		//   The current target may also own this callable (a callback which keeps
+		// alive the object that stores it), and its destructor may use the
+		// callable: destroy it last, when the new target is in place and *this is
+		// no longer needed. clear() only destroys and does not need the target to
+		// be moveable.
+		if constexpr
+		(
+			( Traits::destructor != support_level::trivial ) &&
+			( Traits::moveable   != support_level::na      ) &&
+			!std::is_same_v<functor, EmptyHandler>
+		)
+		{
+			callable_base const replaced( std::move( *this ), empty_handler_vtable );
+			store_new_target();
+		}
+		else
+		{
+			boost::ignore_unused( empty_handler_vtable );
+			this->destroy();
+			store_new_target();
+		}
 	}
 
 	template <typename EmptyHandler, typename F, typename Allocator>
@@ -1182,7 +1223,7 @@ protected:
 		// This most generic case needs to be reworked [currently does redundant
 		// copying (through the vtable function pointers) and does not use all
 		// the type information it could...]...
-		using functor_manager = functor_manager<std::remove_reference_t<F>, Allocator, buffer>;
+		using functor_manager = functor_manager<std::remove_cvref_t<F>, Allocator, buffer>;
 		callable_base tmp( empty_handler_vtable, EmptyHandler() );
 		functor_manager::assign( std::forward<F>( f ), tmp.functor_, a );
 		tmp.store_vtable( functor_vtable );
@@ -1256,7 +1297,7 @@ private: // Assignment from another functionoid helpers.
     }
 
     template <typename OtherTraits>
-    void assign_functionoid_direct( callable_base<OtherTraits> const & source, vtable const & /*empty_handler_vtable*/, publish_order const publish = {} ) noexcept( OtherTraits::copyable >= support_level::nofail )
+    void assign_functionoid_direct( callable_base<OtherTraits> const & source, vtable const & /*empty_handler_vtable*/, publish_order const publish = {} ) noexcept( OtherTraits::copyable >= support_level::nofail || OtherTraits::copyable == support_level::na /*trivially moved*/ )
 	{
         static_assert( compatible_vtables<OtherTraits>() );
         static_assert( Traits::sbo_size      >= OtherTraits::sbo_size      );
