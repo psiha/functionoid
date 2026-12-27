@@ -17,15 +17,15 @@
 #pragma once
 
 #include <boost/config.hpp>
-#include <boost/core/ignore_unused.hpp>
 #include <boost/core/ref.hpp>
 #include <boost/core/typeinfo.hpp>
 #include <psi/functionoid/detail/function_equal.hpp>
 #include <boost/throw_exception.hpp>
 
-#include <stdexcept>
 #include <cstddef>
+#include <functional>
 #include <memory>
+#include <stdexcept>
 #include <type_traits>
 //------------------------------------------------------------------------------
 namespace boost
@@ -122,9 +122,7 @@ namespace detail
     private:
         static ActualFunctor * actual_functor_ptr( StoredFunctor * const pStoredFunctor, std::true_type /*is_ref_wrapper*/, std::false_type /*is_member_pointer*/ ) noexcept
         {
-            // needed when StoredFunctor is a static reference
-            ignore_unused( pStoredFunctor );
-            return pStoredFunctor->get_pointer();
+            return std::addressof( pStoredFunctor->get() );
         }
 
         static ActualFunctor * actual_functor_ptr( StoredFunctor * const pStoredFunctor, std::false_type /*is_ref_wrapper*/, std::true_type /*is_member_pointer*/ ) noexcept
