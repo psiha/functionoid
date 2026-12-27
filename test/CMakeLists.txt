@@ -12,6 +12,8 @@ add_executable( functionoid_smoke
     callable_invoke_test.cpp
     nested_callable_test.cpp
     concurrent_reads_test.cpp
+    callable_target_test.cpp
+    callable_allocator_test.cpp
     callable_assignment_test.cpp
     callable_exception_safety_test.cpp
 )
@@ -36,6 +38,19 @@ target_link_libraries( functionoid_vtable_attrs PRIVATE GTest::gtest_main Psi::F
 
 set_target_properties( functionoid_vtable_attrs PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/test" )
 add_test( NAME functionoid_vtable_attrs COMMAND functionoid_vtable_attrs )
+
+#   Assigning a target with the wrong signature must not compile. The same source
+# without the wrong target is built and run with the other tests, so that the
+# failure is the target's and not that of a missing header.
+add_executable( functionoid_right_signature                  wrong_signature_must_fail.cpp )
+add_executable( functionoid_wrong_signature EXCLUDE_FROM_ALL wrong_signature_must_fail.cpp )
+target_compile_definitions( functionoid_wrong_signature PRIVATE WRONG_SIGNATURE )
+target_link_libraries( functionoid_right_signature PRIVATE Psi::Functionoid )
+target_link_libraries( functionoid_wrong_signature PRIVATE Psi::Functionoid )
+set_target_properties( functionoid_right_signature PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/test" )
+add_test( NAME functionoid_right_signature           COMMAND functionoid_right_signature )
+add_test( NAME functionoid_wrong_signature_must_fail COMMAND "${CMAKE_COMMAND}" --build "${CMAKE_BINARY_DIR}" --config $<CONFIG> --target functionoid_wrong_signature )
+set_tests_properties( functionoid_wrong_signature_must_fail PROPERTIES WILL_FAIL ON )
 
 # Module correctness smoke test (module.cmake, PSI_FUNCTIONOID_MODULE) — only built when the
 # option is on, so it adds nothing to the default (off) CI matrix.

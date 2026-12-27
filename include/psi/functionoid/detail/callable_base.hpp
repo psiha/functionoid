@@ -28,9 +28,12 @@
 #include <psi/functionoid/detail/function_equal.hpp>
 
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <memory>
+#include <tuple>
 #include <type_traits>
 #include <utility>
 //------------------------------------------------------------------------------
@@ -716,7 +719,7 @@ vtable
     // error at the assignment that causes it.
     template <typename ActualFunctor, typename StoredFunctor, typename Manager>
         requires ( Traits::destructor != support_level::trivial ) || Manager::trivial_destroy
-    constexpr vtable( Manager const * const manager_type, ActualFunctor const *, StoredFunctor const * const stored_functor_type, bool const is_empty_handler ) noexcept
+    constexpr vtable( Manager const * const manager_type, ActualFunctor *, StoredFunctor const * const stored_functor_type, bool const is_empty_handler ) noexcept
         :
         Invoker                                    ( manager_type, stored_functor_type ),
         destroyer    <Traits::destructor          >( manager_type ),
@@ -759,9 +762,6 @@ using base_vtable = vtable<invoker<true, void>, Traits>;
 
 template <typename T>
 BOOST_FORCEINLINE bool has_empty_target( T * const funcPtr, function_ptr_tag ) noexcept { return funcPtr == 0; }
-
-template <typename T>
-BOOST_FORCEINLINE bool has_empty_target_aux( T * const funcPtr, member_ptr_tag ) noexcept { return has_empty_target<T>( funcPtr, function_ptr_tag{} ); }
 
 template <typename F>
 BOOST_FORCEINLINE bool has_empty_target_aux( F const * const f, function_obj_tag ) noexcept

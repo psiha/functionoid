@@ -23,6 +23,7 @@
 #include <boost/assert.hpp>
 
 #include <cstdint>
+#include <functional>
 #include <type_traits>
 //------------------------------------------------------------------------------
 namespace psi::functionoid
@@ -126,8 +127,7 @@ private: // Private implementation types.
         template <typename F>
         base_vtable const & operator()( function_base & base, F && f ) const noexcept( is_nothrow_target<F> )
         {
-		    using NakedFunctionObj = std::remove_const_t<std::remove_reference_t<F>>;
-		    return (*this)( base, std::forward<F>( f ), typename Traits:: template allocator<NakedFunctionObj>() );
+		    return (*this)( base, std::forward<F>( f ), typename Traits:: template allocator<std::decay_t<F>>() );
         }
     }; // struct no_eh_state_constructor
 
@@ -362,7 +362,7 @@ private:
 		detail::vtable<invoker_type, Traits> const the_vtable
         {
             static_cast<manager_type  const *>( nullptr ),
-            static_cast<ActualFunctor const *>( nullptr ),
+            static_cast<ActualFunctor       *>( nullptr ), // const for a reference to const
             static_cast<StoredFunctor const *>( nullptr ),
             is_empty_handler
         };
@@ -376,24 +376,30 @@ private:
         requires ( !std::same_as<Allocator, publish_order> ) // else a 2-arg do_assign( f, publish ) is ambiguous with the overload below
     void do_assign( F && f, Allocator const a, publish_order const publish = {} )
     {
-        using tag = typename detail::get_function_tag<F>::type;
+        using tag = typename detail::get_function_tag<std::decay_t<F>>::type; // lvalues, too
         dispatch_assign<direct>( std::forward<F>( f ), a, tag{}, publish );
     }
 
     template <bool direct, typename F>
     void do_assign( F && f, publish_order const publish = {} )
     {
-        using functor_type = std::remove_const_t<std::remove_reference_t<F>>;
-        using allocator    = typename Traits:: template allocator<functor_type>;
+        using allocator = typename Traits:: template allocator<std::decay_t<F>>;
         do_assign<direct>( std::forward<F>( f ), allocator{}, publish );
     }
 
     template <bool direct, typename F, typename Allocator>
     void dispatch_assign( F && f   , Allocator const a, detail::function_obj_tag    , publish_order const publish = {} ) { do_assign<direct>( std::forward<F>( f ), std::forward<F>( f ), a, publish ); }
     // Explicit support for member function objects, so we invoke through
-    // mem_fn() but retain the right target_type() values.
+    // std::mem_fn() but retain the right target_type() values. A null member
+    // pointer is an empty target, as a null function pointer is.
     template <bool direct, typename F, typename Allocator>
-    void dispatch_assign( F const f, Allocator const a, detail::member_ptr_tag      , publish_order const publish = {} ) { do_assign<direct                  >( f      , mem_fn( f ), a, publish ); }
+    void dispatch_assign( F const f, Allocator const a, detail::member_ptr_tag      , publish_order const publish = {} )
+    {
+        if ( f == nullptr )
+            function_base:: template clear<direct, empty_handler>( empty_handler_vtable() );
+        else
+            do_assign<direct>( f, std::mem_fn( f ), a, publish );
+    }
     template <bool direct, typename F, typename Allocator>
     void dispatch_assign( F const f, Allocator const a, detail::function_obj_ref_tag, publish_order const publish = {} ) { do_assign<direct, typename F::type>( f.get(),         f  , a, publish ); }
     template <bool direct, typename F, typename Allocator>
