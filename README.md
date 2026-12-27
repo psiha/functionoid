@@ -1,6 +1,9 @@
 # Psi.Functionoid
 
-Header-only, policy-driven type erasure for callables. Modernized C++14+ groud-up redesign of boost/std::function.
+Header-only, policy-driven type erasure for callables: a ground-up redesign of boost/std::function.
+
+Language level: `functionoid.hpp` (`callable`) needs C++20, `function_ref.hpp` needs
+C++23. The library's own build and its tests use C++26.
 
 Two public surfaces:
 
