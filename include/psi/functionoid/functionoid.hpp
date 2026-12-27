@@ -50,6 +50,20 @@ public: // Public typedefs/introspection section.
     static bool constexpr requires_allocation = !detail::functor_traits<FunctionObject, buffer>::allowsSmallObjectOptimization;
 
 private: // Private implementation types.
+    /// Whether constructing from or assigning an F cannot throw: neither the
+    /// construction of the stored target nor an allocation for it can fail.
+    template <typename F>
+    static bool constexpr is_nothrow_target
+    {
+        []
+        {
+            if constexpr ( function_base::template is_a_callable<F> )
+                return function_base::template is_nothrow_callable_source<F>;
+            else
+                return std::is_nothrow_constructible_v<std::decay_t<F>, F> && !requires_allocation<std::decay_t<F>>;
+        }()
+    };
+
     // We need a specific thin wrapper around the base empty handler that will
     // just consume all the parameters. This way the base empty handler can have
     // one plain simple operator(). As part of anti-code-bloat measures,
@@ -102,7 +116,7 @@ private: // Private implementation types.
     struct no_eh_state_constructor
     {
         template <typename F, typename Allocator>
-        base_vtable const & operator()( function_base & base, F && f, Allocator const a ) const noexcept( std::is_nothrow_constructible_v<std::remove_reference_t<F>, F> )
+        base_vtable const & operator()( function_base & base, F && f, Allocator const a ) const noexcept( is_nothrow_target<F> )
         {
             detail::debug_clear( base );
             static_cast<callable &>( base ).do_assign<true>( std::forward<F>( f ), a );
@@ -110,7 +124,7 @@ private: // Private implementation types.
         }
 
         template <typename F>
-        base_vtable const & operator()( function_base & base, F && f ) const noexcept( std::is_nothrow_constructible_v<std::remove_reference_t<F>, F> )
+        base_vtable const & operator()( function_base & base, F && f ) const noexcept( is_nothrow_target<F> )
         {
 		    using NakedFunctionObj = std::remove_const_t<std::remove_reference_t<F>>;
 		    return (*this)( base, std::forward<F>( f ), typename Traits:: template allocator<NakedFunctionObj>() );
@@ -127,11 +141,11 @@ public: // Public function interface.
     // original reason this needed excluding at all.
     template <typename Functor>
         requires ( !std::is_same_v<std::decay_t<Functor>, callable> )
-    callable( Functor && f ) noexcept( std::is_nothrow_constructible_v<std::decay_t<Functor>, Functor> /*...mrmlj...&& !is_heap_allocated*/ )
+    callable( Functor && f ) noexcept( is_nothrow_target<Functor> )
         : function_base( no_eh_state_construction_trick_tag{}, no_eh_state_constructor{}, std::forward<Functor>( f ) ) {}
 
     template <typename Functor, typename Allocator>
-    callable( Functor && f, Allocator const a ) noexcept( std::is_nothrow_constructible_v<std::decay_t<Functor>, Functor> /*...mrmlj...&& !is_heap_allocated*/ )
+    callable( Functor && f, Allocator const a ) noexcept( is_nothrow_target<Functor> )
         : function_base( no_eh_state_construction_trick_tag{}, no_eh_state_constructor{}, std::forward<Functor>( f ), a ) {}
 
     callable( signature_type * const plain_function_pointer ) noexcept
@@ -178,7 +192,7 @@ public: // Public function interface.
         requires ( !trivially_move_assignable ) { static_assert( Traits::moveable > support_level::na, "This callable instantiation is not moveable." ); this->assign( std::move( f ) ); return *this; }
     callable & operator=( signature_type * const plain_function_pointer ) noexcept { this->assign( plain_function_pointer ); return *this; }
     template <typename F>
-    callable & operator=( F && f ) noexcept { this->assign( std::forward<F>( f ) ); return *this; }
+    callable & operator=( F && f ) noexcept( is_nothrow_target<F> ) { this->assign( std::forward<F>( f ) ); return *this; }
 
     template <typename F>
     void assign( F && f                    ) { this->do_assign<false>( std::forward<F>( f )    ); }
