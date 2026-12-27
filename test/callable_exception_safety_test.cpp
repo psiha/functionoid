@@ -143,11 +143,13 @@ TEST_F( CallableExceptionSafety, ThrowingCopyOfCallable )
     EXPECT_THROW( function_t{ std::as_const( source ) }, construction_failure );
     EXPECT_THROW( destination = std::as_const( source ), construction_failure );
 
-    EXPECT_TRUE( destination.empty() ); // the old target is gone, the new one never arrived
-    EXPECT_EQ( source(), 42 );
-    EXPECT_EQ( live_blocks , 1 );
-    EXPECT_EQ( live_targets, 1 );
-    source.clear();
+    ASSERT_FALSE( destination.empty() ); // keeps its target
+    EXPECT_EQ( destination(), 42 );
+    EXPECT_EQ( source     (), 42 );
+    EXPECT_EQ( live_blocks , 2 );
+    EXPECT_EQ( live_targets, 2 );
+    destination.clear();
+    source     .clear();
 }
 
 TEST_F( CallableExceptionSafety, ThrowingAllocatorConstruction )
