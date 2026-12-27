@@ -5,8 +5,10 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <new>
 #include <type_traits>
@@ -111,6 +113,54 @@ struct pinned_traits : default_traits
     static constexpr auto moveable = support_level::na;
 };
 
+struct copy_only_traits : default_traits { static constexpr auto moveable = support_level::na; };
+using copy_only_function_t = callable<int(), copy_only_traits>;
+
+struct trivially_copied_traits : default_traits
+{
+    static constexpr auto copyable = support_level::trivial;
+    static constexpr auto moveable = support_level::trivial;
+};
+
+// Callables with these fit the buffer of those with default_traits.
+struct compact_traits : default_traits
+{
+    static constexpr std::uint8_t sbo_size      = 3 * sizeof ( void * );
+    static constexpr std::uint8_t sbo_alignment =     alignof( void * );
+};
+
+// Holds an object owned by shared pointers. When the last of them goes, the
+// object is destroyed and its memory is filled with a pattern instead of being
+// freed, so that a later write to it shows without a sanitizer.
+template <typename T>
+class watched_storage
+{
+public:
+    template <typename ... Args>
+    std::shared_ptr<T> make( Args && ... args )
+    {
+        return
+        {
+            ::new ( static_cast<void *>( bytes_.data() ) ) T{ std::forward<Args>( args )... },
+            [ this ]( T * const p_object )
+            {
+                p_object->~T();
+                bytes_.fill( pattern );
+            }
+        };
+    }
+
+    bool untouched_since_the_end() const
+    {
+        return std::ranges::all_of( bytes_, []( std::byte const value ){ return value == pattern; } );
+    }
+
+private:
+    static constexpr std::byte pattern{ 0xA5 };
+
+    alignas( T ) std::array<std::byte, sizeof( T )> bytes_{};
+};
+
 } // namespace
 
 TEST( CallableAssignment, LvalueAndRvalueStruct )
@@ -194,6 +244,51 @@ TEST( CallableAssignment, NewTargetOwnedByTheReplacedOne )
     EXPECT_EQ( p_value.use_count(), 1 );
 }
 
+TEST( CallableAssignment, SourceCallableOwnedByTheReplacedTarget )
+{
+    auto const p_value{ std::make_shared<int>( 42 ) };
+    auto const replace_with_continuation
+    {
+        [ & ]<typename Function>( std::type_identity<Function>, auto const assign )
+        {
+            struct node { Function next; };
+            watched_storage<node> storage;
+            auto     p_node{ storage.make( shared_value{ p_value } ) };
+            auto   & next  { p_node->next };
+            Function function{ [ p_node = std::move( p_node ) ]{ return 0; } };
+            assign( function, next ); // ends the node
+            EXPECT_TRUE( storage.untouched_since_the_end() );
+            EXPECT_EQ  ( function()         , 42 );
+            EXPECT_EQ  ( p_value.use_count(), 2  );
+        }
+    };
+    auto const copy{ []( auto & function, auto & next ){ function =            next  ; } };
+    auto const move{ []( auto & function, auto & next ){ function = std::move( next ); } };
+    replace_with_continuation( std::type_identity<function_t          >{}, copy );
+    replace_with_continuation( std::type_identity<function_t          >{}, move );
+    replace_with_continuation( std::type_identity<copy_only_function_t>{}, copy );
+    EXPECT_EQ( p_value.use_count(), 1 );
+}
+
+// Moving the replaced target out of the way moves such a source, too.
+TEST( CallableAssignment, SourceCallableStoredInTheReplacedTarget )
+{
+    using address_function_t = callable<void const *()                >;
+    using compact_function_t = callable<void const *(), compact_traits>;
+
+    struct holder
+    {
+        compact_function_t next;
+        void const * operator()() const { return &next; }
+    };
+
+    auto const p_value{ std::make_shared<int>( 42 ) };
+    address_function_t function{ holder{ [ p_value ]() -> void const * { return p_value.get(); } } };
+    function = *static_cast<compact_function_t const *>( function() );
+    EXPECT_EQ( function()         , p_value.get() );
+    EXPECT_EQ( p_value.use_count(), 2 );
+}
+
 TEST( CallableAssignment, CallableOwnedByTheReplacedTarget )
 {
     struct session
@@ -219,7 +314,47 @@ TEST( CallableAssignment, CallableOwnedByTheReplacedTarget )
     };
     end_session( [ p_value ]{ return *p_value; } );
     end_session( shared_value{ p_value }         );
+    end_session( function_t{ shared_value{ p_value } }             );
+    end_session( nofail_copy_function_t{ shared_value{ p_value } } );
+    end_session( nullptr                         );
     EXPECT_EQ( p_value.use_count(), 1 );
+}
+
+TEST( CallableAssignment, NothingIsWrittenAfterTheReplacedTargetIsDestroyed )
+{
+    struct session
+    {
+        function_t callback;
+        int        id{ 0 };
+    };
+
+    auto const p_value{ std::make_shared<int>( 42 ) };
+    auto const end_session
+    {
+        []( auto const replace )
+        {
+            watched_storage<session> storage;
+            auto   p_session{ storage.make() };
+            auto & callback { p_session->callback };
+            callback = [ p_session ]{ return p_session->id; };
+            p_session.reset(); // now only its own callback keeps the session alive
+            EXPECT_FALSE( storage.untouched_since_the_end() );
+            replace( callback ); // ends the session and the callback
+            EXPECT_TRUE ( storage.untouched_since_the_end() );
+        }
+    };
+    function_t             const same_traits { shared_value{ p_value } };
+    nofail_copy_function_t const other_traits{ shared_value{ p_value } };
+    end_session( [  ]( function_t & callback ){ callback = nullptr;                                 } );
+    end_session( [  ]( function_t & callback ){ callback.assign( nullptr );                         } );
+    end_session( [  ]( function_t & callback ){ callback.clear();                                   } );
+    end_session( [  ]( function_t & callback ){ callback = static_cast<int (*)()>( nullptr );       } );
+    end_session( [  ]( function_t & callback ){ callback = function_t{};                            } );
+    end_session( [ &]( function_t & callback ){ callback = same_traits;                             } );
+    end_session( [ &]( function_t & callback ){ callback = function_t{ shared_value{ p_value } };   } );
+    end_session( [ &]( function_t & callback ){ callback = other_traits;                            } );
+    end_session( [ &]( function_t & callback ){ callback = shared_value{ p_value };                 } );
+    EXPECT_EQ( p_value.use_count(), 3 );
 }
 
 TEST( CallableAssignment, DestructorOfTheReplacedTargetSeesTheNewOne )
@@ -251,6 +386,42 @@ TEST( CallableAssignment, DestructorOfTheReplacedTargetSeesTheNewOne )
     };
     EXPECT_EQ( result_of_replacing_by( [ p_value ]{ return *p_value; } ), 42 );
     EXPECT_EQ( result_of_replacing_by( shared_value{ p_value }         ), 42 );
+    EXPECT_EQ( result_of_replacing_by( function_t{ shared_value{ p_value } }             ), 42 );
+    EXPECT_EQ( result_of_replacing_by( nofail_copy_function_t{ shared_value{ p_value } } ), 42 );
+}
+
+TEST( CallableAssignment, DestructorOfTheClearedTargetSeesAnEmptyCallable )
+{
+    bool was_empty{ false };
+    function_t function;
+    auto const observe{ [ & ]( int * ){ was_empty = function.empty(); } };
+    int  value{ 0 };
+
+    function = [ p_value = std::shared_ptr<int>{ &value, observe } ]{ return *p_value; };
+    function = nullptr;
+    EXPECT_TRUE( was_empty );
+
+    was_empty = false;
+    function = [ p_value = std::shared_ptr<int>{ &value, observe } ]{ return *p_value; };
+    function.clear();
+    EXPECT_TRUE( was_empty );
+}
+
+// A copy takes the place of the move and the source loses its target.
+TEST( CallableAssignment, CopyableButNotMoveable )
+{
+    auto const p_value{ std::make_shared<int>( 42 ) };
+    copy_only_function_t source{ shared_value{ p_value } };
+    copy_only_function_t function{ std::move( source ) };
+    EXPECT_TRUE( source.empty() );
+    EXPECT_EQ  ( function()         , 42 );
+    EXPECT_EQ  ( p_value.use_count(), 2  );
+    source = function;
+    EXPECT_EQ  ( source()           , 42 );
+    EXPECT_EQ  ( p_value.use_count(), 3  );
+    source  .clear();
+    function.clear();
+    EXPECT_EQ  ( p_value.use_count(), 1  );
 }
 
 // Such a callable cannot give its target away, but takes another one.
@@ -267,6 +438,8 @@ TEST( CallableAssignment, NeitherCopyableNorMoveable )
         EXPECT_EQ( p_value.use_count(), 2  );
         function = nullptr;
         EXPECT_EQ( p_value.use_count(), 1  );
+        function = callable<int(), trivially_copied_traits>{ &free_function };
+        EXPECT_EQ( function()         , 42 );
     }
     EXPECT_EQ( p_value.use_count(), 1 );
 }

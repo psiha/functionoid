@@ -1176,27 +1176,7 @@ protected:
 				this->store_vtable( functor_vtable, publish );
 			}
 		};
-		//   The current target may also own this callable (a callback which keeps
-		// alive the object that stores it), and its destructor may use the
-		// callable: destroy it last, when the new target is in place and *this is
-		// no longer needed. clear() only destroys and does not need the target to
-		// be moveable.
-		if constexpr
-		(
-			( Traits::destructor != support_level::trivial ) &&
-			( Traits::moveable   != support_level::na      ) &&
-			!std::is_same_v<functor, EmptyHandler>
-		)
-		{
-			callable_base const replaced( std::move( *this ), empty_handler_vtable );
-			store_new_target();
-		}
-		else
-		{
-			boost::ignore_unused( empty_handler_vtable );
-			this->destroy();
-			store_new_target();
-		}
+		replace_target( empty_handler_vtable, store_new_target );
 	}
 
 	template <typename EmptyHandler, typename F, typename Allocator>
@@ -1279,7 +1259,9 @@ private: // Assignment from another functionoid helpers.
         auto          move_matches{ compatible_vtable_function_entry( Traits::moveable  , OtherTraits::moveable   ) };
         auto          copy_matches{ compatible_vtable_function_entry( Traits::copyable  , OtherTraits::copyable   ) };
 
-        if ( !copy_matches && !move_matches )
+        // A clone entry in the place of the move entry leaves the source's target
+        // alive: only for targets that need no destroying.
+        if ( !copy_matches && !move_matches && ( Traits::destructor == support_level::trivial ) )
         {
             auto const swappable
             {
@@ -1319,10 +1301,60 @@ private: // Assignment from another functionoid helpers.
 	template <typename EmptyHandler, typename FunctionBaseRef>
 	void assign_functionoid_guarded( FunctionBaseRef && source, vtable const & empty_handler_vtable, publish_order const publish = {} )
 	{
-		destroy();
-		cleaner<EmptyHandler> guard( *this, empty_handler_vtable );
-		assign_functionoid_direct( std::forward<FunctionBaseRef>( source ), empty_handler_vtable, publish );
-		guard.cancel();
+		auto const replace_by
+		{
+			[ & ]( auto && new_source )
+			{
+				replace_target
+				(
+					empty_handler_vtable,
+					[ & ]
+					{
+						cleaner<EmptyHandler> guard( *this, empty_handler_vtable );
+						assign_functionoid_direct( std::forward<decltype( new_source )>( new_source ), empty_handler_vtable, publish );
+						guard.cancel();
+					}
+				);
+			}
+		};
+		if constexpr
+		(
+			( Traits::destructor == support_level::trivial ) || // the current target cannot own the source (it must not contain it either)
+			( Traits::moveable == support_level::na && Traits::copyable == support_level::na ) // a target taken out could not be put in place
+		)
+		{
+			replace_by( std::forward<FunctionBaseRef>( source ) );
+		}
+		else
+		{
+			// The source may be owned by the current target: take its target out
+			// first. If that throws, the current target stays.
+			callable_base new_target( empty_handler_vtable, EmptyHandler() );
+			new_target.assign_functionoid_direct( std::forward<FunctionBaseRef>( source ), empty_handler_vtable );
+			replace_by( std::move( new_target ) );
+		}
+	}
+
+	///   Calls store_new_target(), which must not depend on the current target,
+	/// and destroys the current target. That one may own this callable (a callback
+	/// which keeps alive the object that stores it), and its destructor may use
+	/// the callable: it is destroyed last, when the new target is in place and
+	/// *this is no longer needed. A target that cannot be moved out of the way is
+	/// destroyed first.
+	template <typename StoreNewTarget>
+	void replace_target( vtable const & empty_handler_vtable, StoreNewTarget const & store_new_target ) noexcept( noexcept( store_new_target() ) )
+	{
+		if constexpr ( ( Traits::destructor != support_level::trivial ) && ( Traits::moveable != support_level::na ) )
+		{
+			callable_base const replaced( std::move( *this ), empty_handler_vtable );
+			store_new_target();
+		}
+		else
+		{
+			boost::ignore_unused( empty_handler_vtable );
+			this->destroy();
+			store_new_target();
+		}
 	}
 
     // It is safe to unconditionally call destroy on an empty callable as the
@@ -1339,7 +1371,8 @@ private: // Assignment from another functionoid helpers.
     void move_to( callable_base & destination ) const noexcept( Traits::copyable >= support_level::nofail )
         requires ( Traits::moveable == support_level::na )
     {
-        get_vtable().clone( std::move( this->functor_ ), destination.functor_ );
+        get_vtable().clone( this->functor_, destination.functor_ );
+        get_vtable().destroy( this->functor_ ); // as every move entry does
     }
 
 private: template <typename OtherTraits> friend class callable_base;

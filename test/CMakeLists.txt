@@ -39,18 +39,23 @@ target_link_libraries( functionoid_vtable_attrs PRIVATE GTest::gtest_main Psi::F
 set_target_properties( functionoid_vtable_attrs PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/test" )
 add_test( NAME functionoid_vtable_attrs COMMAND functionoid_vtable_attrs )
 
-#   Assigning a target with the wrong signature must not compile. The same source
-# without the wrong target is built and run with the other tests, so that the
-# failure is the target's and not that of a missing header.
-add_executable( functionoid_right_signature                  wrong_signature_must_fail.cpp )
-add_executable( functionoid_wrong_signature EXCLUDE_FROM_ALL wrong_signature_must_fail.cpp )
-target_compile_definitions( functionoid_wrong_signature PRIVATE WRONG_SIGNATURE )
-target_link_libraries( functionoid_right_signature PRIVATE Psi::Functionoid )
-target_link_libraries( functionoid_wrong_signature PRIVATE Psi::Functionoid )
-set_target_properties( functionoid_right_signature PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/test" )
-add_test( NAME functionoid_right_signature           COMMAND functionoid_right_signature )
-add_test( NAME functionoid_wrong_signature_must_fail COMMAND "${CMAKE_COMMAND}" --build "${CMAKE_BINARY_DIR}" --config $<CONFIG> --target functionoid_wrong_signature )
-set_tests_properties( functionoid_wrong_signature_must_fail PROPERTIES WILL_FAIL ON )
+#   Code that must not compile. The same source without the definition that makes
+# it wrong is built and run with the other tests, so that the failure is due to
+# that definition and not to a missing header.
+function( add_must_fail_test right wrong definition source )
+    add_executable( functionoid_${right}                  ${source} )
+    add_executable( functionoid_${wrong} EXCLUDE_FROM_ALL ${source} )
+    target_compile_definitions( functionoid_${wrong} PRIVATE ${definition} )
+    target_link_libraries( functionoid_${right} PRIVATE Psi::Functionoid )
+    target_link_libraries( functionoid_${wrong} PRIVATE Psi::Functionoid )
+    set_target_properties( functionoid_${right} PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/test" )
+    add_test( NAME functionoid_${right}           COMMAND functionoid_${right} )
+    add_test( NAME functionoid_${wrong}_must_fail COMMAND "${CMAKE_COMMAND}" --build "${CMAKE_BINARY_DIR}" --config $<CONFIG> --target functionoid_${wrong} )
+    #   One build at a time: they share the build directory.
+    set_tests_properties( functionoid_${wrong}_must_fail PROPERTIES WILL_FAIL ON RESOURCE_LOCK build_directory )
+endfunction()
+add_must_fail_test( right_signature wrong_signature WRONG_SIGNATURE wrong_signature_must_fail.cpp )
+add_must_fail_test( taking_a_copy   leaking_move    LEAKING_MOVE    leaking_move_must_fail.cpp    )
 
 # Module correctness smoke test (module.cmake, PSI_FUNCTIONOID_MODULE) — only built when the
 # option is on, so it adds nothing to the default (off) CI matrix.
