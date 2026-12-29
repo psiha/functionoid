@@ -1023,6 +1023,18 @@ protected:
 	template <typename Callable>
 	static bool constexpr is_nothrow_callable_source{ noexcept( std::declval<callable_base &>().assign_functionoid_direct( std::declval<Callable>(), std::declval<vtable const &>() ) ) };
 
+	/// The direct assignments do not destroy the current target.
+	void assert_no_target( [[ maybe_unused ]] vtable const & empty_handler_vtable ) const noexcept
+	{
+		BOOST_ASSERT_MSG
+		(
+			( this->vtable_slot( std::memory_order_relaxed ) == &empty_handler_vtable ) ||
+			// just being constructed/inside a no_eh_state_construction_trick constructor in a debug build:
+			( this->vtable_slot( std::memory_order_relaxed ) == invalid_ptr ),
+			"a direct assignment needs an EMPTY callable - re-arming races its readers"
+		);
+	}
+
 	// Assignment from another functionoid.
 	template <bool direct, typename EmptyHandler, typename FunctionObj, typename Allocator>
 		requires is_a_callable<FunctionObj>
@@ -1040,6 +1052,17 @@ protected:
         if constexpr ( same_traits )
         {
 		    BOOST_ASSUME( &functor_vtable == f.vtable_slot( std::memory_order_relaxed ) );
+            // Not every assignment below has taken the target out of the source
+            // before it overwrites or destroys that of this callable.
+            if constexpr ( Traits::self_assignment )
+            {
+                if ( BOOST_UNLIKELY( &f == this ) )
+                    return;
+            }
+            else
+            {
+                BOOST_ASSERT_MSG( &f != this, "a callable is assigned to itself without Traits::self_assignment" );
+            }
         }
         else
         if ( f.empty() )
@@ -1051,21 +1074,11 @@ protected:
         }
 		if constexpr ( direct )
 		{
-		    BOOST_ASSUME( &f != static_cast<callable_tag const *>( this ) );
-			BOOST_ASSERT
-            (
-                ( this->vtable_slot( std::memory_order_relaxed ) == &empty_handler_vtable ) ||
-                // just being constructed/inside a no_eh_state_construction_trick constructor in a debug build:
-                ( this->vtable_slot( std::memory_order_relaxed ) == invalid_ptr )
-            );
+			assert_no_target( empty_handler_vtable );
 			assign_functionoid_direct( std::forward<FunctionObj>( f ), empty_handler_vtable, publish );
 		}
 		else
 		{
-            // guard against self-assignment where pre-destruction could 'bug up' the process
-            if constexpr ( same_traits && ( Traits::destructor != support_level::trivial ) )
-                if ( BOOST_UNLIKELY( &f == this ) )
-                    return;
 			assign_functionoid_guarded<EmptyHandler>( std::forward<FunctionObj>( f ), empty_handler_vtable, publish );
 		}
 	}
@@ -1097,7 +1110,7 @@ protected:
 			// functionoid.hpp as to why a null vtable is allowed and expected
 			// here.
 			//                                    (02.11.2010.) (Domagoj Saric)
-			BOOST_ASSERT( this->vtable_slot( std::memory_order_relaxed ) == &empty_handler_vtable || /*just being constructed/inside a no_eh_state_construction_trick constructor in a debug build:*/ this->vtable_slot( std::memory_order_relaxed ) == invalid_ptr );
+			assert_no_target( empty_handler_vtable );
 			using functor_manager = detail::functor_manager<std::remove_cvref_t<FunctionObj>, Allocator, buffer>;
 			functor_manager::assign( std::forward<FunctionObj>( f ), this->functor_, a );
 			this->store_vtable( functor_vtable, publish );

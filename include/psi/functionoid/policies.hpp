@@ -141,6 +141,12 @@ struct std_traits
     /// concurrent.
     static constexpr bool concurrent_reads     = false;
 
+    /// Whether a callable may be assigned or published to itself, which then
+    /// changes nothing. It costs one comparison in each assignment from a
+    /// callable with the same Traits. Without it such an assignment is an error,
+    /// asserted in debug builds. Defaulted (trivial) assignments always allow it.
+    static constexpr bool self_assignment      = true;
+
     static constexpr std::uint8_t sbo_size      = 4 * sizeof( void * );
     static constexpr std::uint8_t sbo_alignment = alignof( std::max_align_t );
 
@@ -155,6 +161,7 @@ struct default_traits : std_traits
     static constexpr auto moveable             = support_level::nofail;
     static constexpr auto rtti                 = false;
     static constexpr auto dll_safe_empty_check = false;
+    static constexpr bool self_assignment      = false;
 
     using empty_handler = assert_on_empty;
 

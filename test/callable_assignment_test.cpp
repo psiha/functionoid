@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -121,6 +122,13 @@ struct trivially_copied_traits : default_traits
     static constexpr auto copyable = support_level::trivial;
     static constexpr auto moveable = support_level::trivial;
 };
+
+// These replace their target without a call to destroy it.
+struct plain_copy_traits : nofail_copy_traits { static constexpr auto destructor = support_level::trivial; };
+struct plain_move_traits : plain_copy_traits  { static constexpr auto copyable   = support_level::na     ; };
+
+template <typename Traits>
+struct self_assignable : Traits { static constexpr bool self_assignment = true; };
 
 // Callables with these fit the buffer of those with default_traits.
 struct compact_traits : default_traits
@@ -454,6 +462,54 @@ TEST( CallableAssignment, OwnTarget )
     function = std::move( *function.target<shared_value>() );
     EXPECT_EQ( function()         , 42 );
     EXPECT_EQ( p_value.use_count(), 2 );
+}
+
+// A callable whose Traits allow it to be assigned to itself stays as it is, in whatever way that is done.
+TEST( CallableAssignment, Itself )
+{
+    auto const assign_to_itself
+    {
+        []( auto & function, auto const check )
+        {
+            auto & same{ function }; // hides the self assignment from compiler warnings
+            if constexpr ( std::is_copy_assignable_v<std::remove_reference_t<decltype( function )>> )
+            {
+                function = std::as_const( same );
+                check( function );
+                function.assign( same );
+                check( function );
+                function.assign( same, std::memory_order_release );
+                check( function );
+                function.publish( same );
+                check( function );
+            }
+            function = std::move( same );
+            check( function );
+            function.assign( std::move( same ), std::memory_order_release );
+            check( function );
+            function.publish( std::move( same ) );
+            check( function );
+        }
+    };
+    auto const check_empty_and_not
+    {
+        [ & ]<typename Traits>( std::type_identity<Traits>, auto const target )
+        {
+            callable<int(), Traits> function;
+            assign_to_itself( function, []( auto const & f ){ EXPECT_TRUE( f.empty() ); } );
+            function = target;
+            assign_to_itself( function, []( auto const & f ){ ASSERT_FALSE( f.empty() ); EXPECT_EQ( f(), 42 ); } );
+        }
+    };
+
+    auto const p_value{ std::make_shared<int>( 42 ) };
+    check_empty_and_not( std::type_identity<self_assignable<default_traits    >>{}, shared_value{ p_value } );
+    check_empty_and_not( std::type_identity<self_assignable<default_traits    >>{}, large_target{ .value = 42 } );
+    check_empty_and_not( std::type_identity<                std_traits         >{}, shared_value{ p_value } );
+    check_empty_and_not( std::type_identity<self_assignable<nofail_copy_traits>>{}, shared_value{ p_value } );
+    check_empty_and_not( std::type_identity<self_assignable<plain_copy_traits >>{}, [ p = p_value.get() ]{ return *p; } );
+    check_empty_and_not( std::type_identity<self_assignable<plain_move_traits >>{}, [ p = p_value.get() ]{ return *p; } );
+    EXPECT_EQ( p_value.use_count(), 1 );
 }
 
 TEST( CallableAssignment, FailedAllocationReachesTheCaller )
