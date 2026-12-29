@@ -1041,6 +1041,14 @@ protected:
         {
 		    BOOST_ASSUME( &functor_vtable == f.vtable_slot( std::memory_order_relaxed ) );
         }
+        else
+        if ( f.empty() )
+        {
+            // The empty vtable of the source is not the one that empty() of this
+            // callable knows, and it has the empty handler of the source.
+            this->clear<direct, EmptyHandler>( empty_handler_vtable, publish );
+            return;
+        }
 		if constexpr ( direct )
 		{
 		    BOOST_ASSUME( &f != static_cast<callable_tag const *>( this ) );

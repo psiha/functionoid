@@ -9,6 +9,7 @@
 
 #include <gtest/gtest.h>
 
+#include <atomic>
 #include <utility>
 
 namespace {
@@ -81,6 +82,46 @@ TEST( NestedCallable, SameTraitsCopyAndAssignmentStillCorrect )
     e = std::move( d );
     e();
     EXPECT_EQ( count, 12 );
+}
+
+// An empty source leaves the destination empty, with the destination's own empty
+// handler. Every callable type has its own, even if the handler types are the same.
+TEST( NestedCallable, CrossTraitsEmptySource )
+{
+    work_template_t const empty_template;
+    int count{ 0 };
+
+    work_t const constructed{ empty_template };
+    EXPECT_TRUE( constructed.empty() );
+
+    work_t assigned{ [&]() noexcept { ++count; } };
+    assigned = empty_template;
+    EXPECT_TRUE( assigned.empty() );
+
+    work_t moved_to{ [&]() noexcept { ++count; } };
+    moved_to = work_template_t{};
+    EXPECT_TRUE( moved_to.empty() );
+
+    work_t published;
+    published.publish( empty_template );
+    EXPECT_TRUE( published.empty( std::memory_order_acquire ) );
+    published.publish( [&]() noexcept { ++count; } ); // is still free to take a target
+    published();
+    EXPECT_EQ( count, 1 );
+}
+
+TEST( NestedCallable, CrossTraitsEmptySourceKeepsTheEmptyHandler )
+{
+    struct quiet_traits : pf::std_traits { using empty_handler = pf::nop_on_empty; };
+
+    pf::callable<void(), quiet_traits  > const quiet;
+    pf::callable<void(), pf::std_traits>       loud{ quiet };
+    EXPECT_TRUE ( loud.empty()                  );
+    EXPECT_THROW( loud(), pf::bad_function_call );
+    loud = []{};
+    loud = quiet;
+    EXPECT_TRUE ( loud.empty()                  );
+    EXPECT_THROW( loud(), pf::bad_function_call );
 }
 
 TEST( NestedCallable, CrossTraitsMove )
