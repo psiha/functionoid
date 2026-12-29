@@ -6,7 +6,9 @@
 
 #include <gtest/gtest.h>
 
+#include <array>
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <stdexcept>
 #include <type_traits>
@@ -80,7 +82,33 @@ struct heap_target
 using throwing_copy_target = heap_target<false, true >;
 using throwing_move_target = heap_target<true , false>;
 
+// Writes to the small object buffer before it fails.
+struct small_throwing_target
+{
+    std::uintptr_t written{ 42 };
+
+    small_throwing_target() = default;
+    small_throwing_target( small_throwing_target const & ) { throw construction_failure{}; }
+    small_throwing_target( small_throwing_target      && ) noexcept {}
+
+    int operator()() const { return static_cast<int>( written ); }
+};
+
+// Copied as bytes, to memory from the allocator.
+struct large_trivial_target
+{
+    std::array<std::byte, 256> padding{};
+    int operator()() const { return 42; }
+};
+
+struct trivially_moved_traits : psi::functionoid::default_traits
+{
+    static constexpr auto moveable = psi::functionoid::support_level::trivial;
+};
+
 using function_t = psi::functionoid::callable<int()>;
+static_assert( !function_t::requires_allocation<small_throwing_target> );
+static_assert(  function_t::requires_allocation<large_trivial_target > );
 
 class CallableExceptionSafety : public ::testing::Test
 {
@@ -161,4 +189,26 @@ TEST_F( CallableExceptionSafety, ThrowingAllocatorConstruction )
     EXPECT_TRUE( function.empty() );
     EXPECT_EQ( live_blocks , 0 );
     EXPECT_EQ( live_targets, 1 );
+}
+
+// The buffer of an empty callable may hold anything: what a failed constructor
+// has written or the bytes of an earlier target.
+TEST_F( CallableExceptionSafety, LargeTargetAfterAThrowingSmallOne )
+{
+    small_throwing_target const target;
+    function_t function;
+    EXPECT_THROW( function.publish( target ), construction_failure );
+    EXPECT_TRUE( function.empty() );
+    function.publish( large_trivial_target{} );
+    EXPECT_EQ( function(), 42 );
+}
+
+TEST_F( CallableExceptionSafety, LargeTargetAfterAClearedSmallOne )
+{
+    std::uintptr_t value{ 1 };
+    psi::functionoid::callable<int(), trivially_moved_traits> function{ [ value ]{ return static_cast<int>( value ); } };
+    EXPECT_EQ( function(), 1 );
+    function.clear();
+    function.publish( large_trivial_target{} );
+    EXPECT_EQ( function(), 42 );
 }
