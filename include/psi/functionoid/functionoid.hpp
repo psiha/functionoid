@@ -208,7 +208,8 @@ public: // Public function interface.
     /// written before the vtable pointer, so a release on that store is what
     /// makes a concurrent empty( memory_order_acquire ) observer see a target
     /// that is fully constructed.
-    ///   \pre The callable is EMPTY. This overload ARMS a callable exactly
+    ///   \pre The callable is EMPTY (otherwise its old target is also never
+    /// destroyed), and f is another object. This overload ARMS a callable exactly
     /// once; it is not a general ordered assignment, and the restriction is
     /// the mechanism's, not an implementation shortcut:
     ///   * A release store publishes the writes that PRECEDE it. Re-arming an
@@ -242,6 +243,16 @@ public: // Public function interface.
         this->do_assign<true>( std::forward<F>( f ), a, publish_order{ publish } );
     }
 
+    ///   The same as the ordered assign with std::memory_order_release, with
+    /// the same precondition. It has no order that could be left out:
+    /// assign( f ) also compiles, but is not safe under concurrent readers
+    /// unless Traits::concurrent_reads is set.
+    template <typename F>
+    void publish( F && f ) { this->assign( std::forward<F>( f ), std::memory_order_release ); }
+
+    template <typename F, typename Allocator>
+    void publish( F && f, Allocator const a ) { this->assign( std::forward<F>( f ), a, std::memory_order_release ); }
+
     void assign( std::nullptr_t ) noexcept { clear(); }
 
     /// Clear out a target (replace it with an empty handler), if there is one.
@@ -266,9 +277,9 @@ public: // Public function interface.
     bool empty() const noexcept { return function_base::empty( &empty_handler_vtable() ); }
 
     ///   Same question, asked from a thread that may be racing the one which
-    /// assigns the target - available only for Traits::concurrent_reads (see
-    /// policies.hpp for what the opt-in costs and, more importantly, what it
-    /// does and does not make safe).
+    /// assigns the target with the ordered assign or publish(), or in any way
+    /// if Traits::concurrent_reads is set (see policies.hpp for what the opt-in
+    /// costs and, more importantly, what it does and does not make safe).
     ///   memory_order_acquire is the ordering that makes the answer usable:
     /// a false result then also orders the target itself, so reading it
     /// afterwards - invoking it, target()-ing it - is race-free with respect to

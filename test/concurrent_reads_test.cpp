@@ -188,6 +188,19 @@ TEST( PerCallPublishOrder, OrderedEmptyAgreesWithPlainEmptyOnPlainTraits )
     EXPECT_TRUE( f.empty( std::memory_order_acquire ) );
 }
 
+TEST( PerCallPublishOrder, PublishFillsAnEmptyCallable )
+{
+    plain_fn f;
+    f.publish( [] { return 5; } );
+    EXPECT_FALSE( f.empty( std::memory_order_acquire ) );
+    EXPECT_EQ   ( f(), 5 );
+
+    concurrent_fn with_allocator;
+    with_allocator.publish( [] { return 6; }, std::allocator<int>{} );
+    EXPECT_FALSE( with_allocator.empty( std::memory_order_acquire ) );
+    EXPECT_EQ   ( with_allocator(), 6 );
+}
+
 // A null pointer is an empty target. Assigning it also writes the pointer that
 // empty( order ) reads, so it takes the order too (for ThreadSanitizer to check).
 TEST( PerCallPublishOrder, ANullPointerIsAssignedUnderReaders )
@@ -227,7 +240,8 @@ TEST( PerCallPublishOrder, ANullPointerIsAssignedUnderReaders )
 static_assert( sizeof( plain_fn ) == sizeof( concurrent_fn ) );
 
 // Publish-once on plain Traits: identical to the concurrent_traits case above,
-// but the ordering comes from the two annotated calls rather than the type.
+// but the ordering comes from the calls - empty( acquire ) and publish() -
+// rather than from the type.
 TEST( PerCallPublishOrder, PublishOnceIsObservedWithItsTargetOnPlainTraits )
 {
     static constexpr auto readers{ 4 };
@@ -255,7 +269,9 @@ TEST( PerCallPublishOrder, PublishOnceIsObservedWithItsTargetOnPlainTraits )
         {
             go.store( true, std::memory_order_release );
             go.notify_all();
-            function.assign( [ round ] { return round; }, std::memory_order_release );
+            auto const target{ [ round ] { return round; } };
+            if ( round % 2 ) { function.publish( target                        ); }
+            else             { function.publish( target, std::allocator<int>{} ); }
         } };
 
         pollers.clear(); // join
