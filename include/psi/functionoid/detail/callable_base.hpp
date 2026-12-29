@@ -996,7 +996,7 @@ protected:
 	buffer & functor() const noexcept { return functor_; }
 
 	template <bool direct, class EmptyHandler>
-	void clear( vtable const & empty_handler_vtable ) noexcept
+	void clear( vtable const & empty_handler_vtable, publish_order const publish = {} ) noexcept
 	{
 		// For stateless empty handlers a full assign is not necessary here
 		// but a simple this->p_vtable_ = &empty_handler_vtable...
@@ -1006,7 +1006,8 @@ protected:
 			emptyHandler,
 			empty_handler_vtable,
 			empty_handler_vtable,
-			std::allocator<EmptyHandler>()
+			std::allocator<EmptyHandler>(),
+			publish
 		);
 	}
 
@@ -1079,7 +1080,7 @@ protected:
 	{
 		using tag = typename get_function_tag<FunctionObj>::type;
 		if ( has_empty_target( f, tag{} ) )
-			this->clear<direct, EmptyHandler>( empty_handler_vtable );
+			this->clear<direct, EmptyHandler>( empty_handler_vtable, publish );
 		else
 		if constexpr ( direct )
 		{
@@ -1169,8 +1170,8 @@ protected:
 		// handed an engaged vtable by one of the intermediate stores, with
 		// nothing ordering the target behind it (ThreadSanitizer confirms).
 		// The per-call opt-in therefore routes around it - callable::assign(
-		// f, memory_order ) clears and then takes the `direct` path, whose
-		// publication is a single store. Nothing should arrive here with an
+		// f, memory_order ) requires an empty callable and takes the `direct`
+		// path, whose publication is a single store. Nothing should arrive here with an
 		// ordering request.
 		BOOST_ASSERT( !publish );
 		boost::ignore_unused( publish );

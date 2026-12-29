@@ -111,7 +111,7 @@ struct std_traits
     /// assigns the target, others poll until they observe it). It makes every
     /// access to the internal vtable pointer atomic (std::atomic_ref, so the
     /// member stays a plain pointer and the type stays trivially copyable when
-    /// its Traits say so) and adds the empty( std::memory_order ) overload.
+    /// its Traits say so).
     ///   Off by default, and the cost is larger than "one extra store": an
     /// atomic access is not elided even when the compiler can prove the object
     /// never escapes the function. Neither clang 22 nor gcc 16 promotes such an

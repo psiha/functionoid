@@ -188,6 +188,41 @@ TEST( PerCallPublishOrder, OrderedEmptyAgreesWithPlainEmptyOnPlainTraits )
     EXPECT_TRUE( f.empty( std::memory_order_acquire ) );
 }
 
+// A null pointer is an empty target. Assigning it also writes the pointer that
+// empty( order ) reads, so it takes the order too (for ThreadSanitizer to check).
+TEST( PerCallPublishOrder, ANullPointerIsAssignedUnderReaders )
+{
+    struct object { int value() const { return 5; } };
+
+    auto const assign_under_a_reader{ []( auto & function, auto const null )
+    {
+        std::atomic<bool> reading{ false };
+        std::atomic<bool> stop   { false };
+        std::jthread reader{ [&]
+        {
+            do
+            {
+                EXPECT_TRUE( function.empty( std::memory_order_acquire ) );
+                reading.store( true, std::memory_order_relaxed );
+            }
+            while ( !stop.load( std::memory_order_relaxed ) );
+        } };
+        while ( !reading.load( std::memory_order_relaxed ) ) { std::this_thread::yield(); }
+        function.assign( null, std::memory_order_release );
+        stop.store( true, std::memory_order_relaxed );
+    } };
+
+    // ThreadSanitizer does not see the race in every round.
+    for ( auto round{ 0 }; round < 16; ++round )
+    {
+        plain_fn function;
+        assign_under_a_reader( function, static_cast<int (*)()>( nullptr ) );
+
+        pf::callable<int( object const & ), pf::default_traits> of_member;
+        assign_under_a_reader( of_member, static_cast<int (object::*)() const>( nullptr ) );
+    }
+}
+
 // The opt-in must not cost the type anything it did not already pay.
 static_assert( sizeof( plain_fn ) == sizeof( concurrent_fn ) );
 

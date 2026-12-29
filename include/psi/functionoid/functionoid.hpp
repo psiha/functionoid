@@ -396,7 +396,7 @@ private:
     void dispatch_assign( F const f, Allocator const a, detail::member_ptr_tag      , publish_order const publish = {} )
     {
         if ( f == nullptr )
-            function_base:: template clear<direct, empty_handler>( empty_handler_vtable() );
+            function_base:: template clear<direct, empty_handler>( empty_handler_vtable(), publish );
         else
             do_assign<direct>( f, std::mem_fn( f ), a, publish );
     }
