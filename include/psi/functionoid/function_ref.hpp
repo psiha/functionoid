@@ -17,7 +17,9 @@
 ////////////////////////////////////////////////////////////////////////////////
 #include <boost/assert.hpp>
 
+#include <cstring>
 #include <exception>
+#include <memory>
 #include <type_traits>
 #include <utility>
 //------------------------------------------------------------------------------
@@ -120,8 +122,8 @@ public:
         >{ std::forward<F>( f ) };
     }
 
-    /// Builds the `(data, noexcept thunk)` pair stored in this ref. Trivial
-    /// callables that fit in \c data_ are placement-new'd inline; otherwise the
+    /// Builds the `(data, noexcept thunk)` pair stored in this ref. The bytes of
+    /// trivial callables that fit in \c data_ are copied into it; otherwise the
     /// thunk dereferences a pointer to the caller's object. Throwing callables
     /// when \c ne is true are routed through \c exception_tunneling_callable.
     template <typename F>
@@ -129,13 +131,21 @@ public:
     {
         using Callable = std::remove_reference_t<F>;
         if constexpr ( noexcept( callable( std::declval<Args>()... ) ) >= ne ) {
-            if constexpr ( std::is_trivially_copy_constructible_v<Callable> && ( sizeof( Callable ) <= sizeof( data_ ) ) ) {
-                void * data;
-                new ( &data ) Callable{ callable };
+            if constexpr ( stored_inline<F> ) {
+                // The word is a void * and is read as one, so it gets the bytes of
+                // the callable (an empty one has none) and not the callable itself.
+                void * data{};
+                if constexpr ( !std::is_empty_v<Callable> ) {
+                    std::memcpy( &data, std::addressof( callable ), sizeof( callable ) );
+                }
                 return std::pair{
                     data,
                     []( void * f, Args... args ) noexcept( ne ) -> R {
-                        return reinterpret_cast<Callable &>( f )( std::forward<Args>( args )... );
+                        // A union starts without the callable: memcpy() creates it.
+                        // It copies the whole word: that is one register.
+                        union copy { copy() noexcept {} void * word; std::remove_const_t<Callable> target; } copied;
+                        std::memcpy( &copied.word, &f, sizeof( f ) );
+                        return static_cast<Callable &>( copied.target )( std::forward<Args>( args )... );
                     }
                 };
             } else {
