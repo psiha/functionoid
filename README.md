@@ -66,18 +66,43 @@ Optimizations beyond a naive vtable indirection:
 2. **Borrowed object** — otherwise the ref holds a pointer to the caller’s
    callable (lifetime is the caller’s responsibility, as with `function_ref`).
 
+A copy or a move of a `function_ref` takes over its target, as does a
+`function_ref<R(Args...)>` made from a `function_ref<R(Args...) noexcept>`. The
+same holds for a source of a class derived from one of these. A
+`function_ref` of any other signature (another return or parameter type, even a
+convertible one) is a callable like any other: the new ref refers to that object,
+which has to outlive it, and calls whatever it holds at the time of the call.
+`std::function_ref` requires the copy and the dropped `noexcept`.
+
 ### Exception tunneling (C / V8 / other `noexcept` APIs)
 
 Many foreign interfaces only accept **`noexcept` function pointers** — C
 callbacks, V8 embedder hooks, etc. C++ callables that may throw cannot be passed
 directly.
 
-When the source callable is not `noexcept`-compatible, `function_ref` wraps it in
-an **`exception_tunneling_callable`**: the exported callback is `noexcept`, catches
-all exceptions into a `std::exception_ptr`, returns a default-constructed `R`
-(or `void`), and the caller rethrows via **`check_failure()`** after the foreign
-call returns. See `make_exception_tunneling_callable` and `make_c_callback` in
-`include/psi/functionoid/function_ref.hpp`.
+A callable that may throw is wrapped in an **`exception_tunneling_callable`**,
+whose call is `noexcept`: it catches all exceptions into a `std::exception_ptr`,
+returns a default-constructed `R` (or `void`), and the caller rethrows with
+**`check_failure()`** after the foreign call returns. The wrapper is a variable
+of the caller, since the callback points to it:
+
+```cpp
+using Ref = psi::functionoid::function_ref<void( int ) noexcept>;
+
+auto       wrapper { Ref::make_exception_tunneling_callable( callable ) };
+auto const callback{ Ref::make_c_callback( wrapper ) }; // { void * data, function pointer }
+c_api_for_each( callback.second, callback.first );      // calls callback.second( callback.first, value )
+wrapper.check_failure();
+```
+
+`make_c_callback` does not compile for a callable that may throw when the
+signature is `noexcept`, nor for a temporary wrapper of the same `Ref`. The
+pointer it returns refers to the callable passed to it, unless the callable is
+trivially copyable and fits in a `void *`: keep that object alive for as long as
+the callback can be called. Given a `function_ref` whose target can be taken
+over (see above), it returns the pair of that ref, which refers to what the ref
+refers to, and two null pointers for an empty one. The wrapper in turn refers to
+an lvalue that is large, const or not nothrow copyable.
 
 ## Quick start (standalone)
 
