@@ -191,3 +191,28 @@ TEST( FunctionRefTest, ThrowingCallableThroughCApi )
     EXPECT_EQ   ( call_through_c_api( MoveOnly{ std::make_unique<int>( 10 ) }, 4 ), 14 );
     EXPECT_THROW( call_through_c_api( MoveOnly{ std::make_unique<int>( 10 ) }, -4 ), std::runtime_error );
 }
+
+// The wrapper returns what the signature says, not what the callable returns.
+TEST( FunctionRefTest, TunnelingWrapperConvertsTheResult )
+{
+    using VoidRef = psi::functionoid::function_ref<void( int ) noexcept>;
+    using IntRef  = psi::functionoid::function_ref<int ( int ) noexcept>;
+
+    int  calls{ 0 };
+    auto callable{ [ &calls ]( int const v ) -> long { throw_if_negative( v ); return v + ++calls; } };
+
+    auto       discarding{ VoidRef::make_exception_tunneling_callable( callable ) };
+    auto const callback  { VoidRef::make_c_callback( discarding ) };
+    static_assert( std::is_void_v<decltype( discarding( 1 ) )> );
+    callback.second( callback.first, 1 );
+    EXPECT_EQ      ( calls, 1 );
+    EXPECT_NO_THROW( discarding.check_failure() );
+    callback.second( callback.first, -1 );
+    EXPECT_THROW   ( discarding.check_failure(), std::runtime_error );
+
+    auto converting{ IntRef::make_exception_tunneling_callable( callable ) };
+    static_assert( std::is_same_v<decltype( converting( 1 ) ), int> );
+    EXPECT_EQ   ( converting(  1 ), 3 );
+    EXPECT_EQ   ( converting( -1 ), 0 );
+    EXPECT_THROW( converting.check_failure(), std::runtime_error );
+}

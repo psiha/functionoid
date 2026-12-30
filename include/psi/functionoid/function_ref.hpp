@@ -91,14 +91,12 @@ public:
 
         template <typename... CallArgs>
         [[ gnu::always_inline ]]
-        decltype( auto ) operator()( CallArgs &&... args ) const noexcept
+        R operator()( CallArgs &&... args ) const noexcept
         {
-            try { return target( std::forward<CallArgs>( args )... ); }
+            try { return std::invoke_r<R>( target, std::forward<CallArgs>( args )... ); }
             catch ( ... ) {
                 exception = std::current_exception();
-                if constexpr ( !std::is_same_v<R, void> ) {
-                    return R{};
-                }
+                return R();
             }
         }
 
