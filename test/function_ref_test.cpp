@@ -2,6 +2,8 @@
 
 #include <gtest/gtest.h>
 
+#include <type_traits>
+
 namespace {
 
 int g_value{ 0 };
@@ -69,4 +71,60 @@ TEST( FunctionRefTest, InlineStorageClassification )
     static_assert( Ref::stored_inline<void (*)( int )> );
 
     EXPECT_TRUE( Ref{ capturesTwoPointers } ); // the borrowing overload still works for an lvalue
+}
+
+// The compiler does not see here which callable it gets, as in most uses.
+[[ gnu::noinline ]] static int call_with_5( psi::functionoid::function_ref<int( int )> const function ) { return function( 5 ); }
+
+// What a callable that is stored inline has captured arrives in the call whole,
+// for every size and type of the captures and for const and other callables.
+TEST( FunctionRefTest, InlineStoredCapturesReadBack )
+{
+    using Ref = psi::functionoid::function_ref<int( int )>;
+
+    struct Overloaded
+    {
+        int offset;
+        int operator()( int const v )       { return v + offset; }
+        int operator()( int const v ) const { return v - offset; }
+    };
+    struct WithOwnAssignment // copied trivially, although it is not a trivially copyable type
+    {
+        int offset;
+        explicit WithOwnAssignment( int const o ) : offset{ o } {}
+        WithOwnAssignment( WithOwnAssignment const & ) = default;
+        WithOwnAssignment & operator=( WithOwnAssignment const & other ) { offset = other.offset; return *this; }
+        int operator()( int const v ) const { return v + offset; }
+    };
+
+    for ( int i{ 1 }; i < 4; ++i )
+    {
+        int         referred{ i };
+        char  const small   { static_cast<char >( i ) };
+        float const real    { static_cast<float>( i ) };
+
+        auto const byByte      { [ small                     ]( int const v ) { return v * small;                                                 } };
+        auto const byThreeBytes{ [ small, a = '\2', b = '\3' ]( int const v ) { return small * v + 10 * a + b;                                    } };
+        auto const byTwoInts   { [ i, j = i * 10             ]( int const v ) { return i * v + j;                                                 } };
+        auto const byTwoFloats { [ real, half = .5f          ]( int const v ) { return static_cast<int>( real * static_cast<float>( v ) + half ); } };
+        auto const byReference { [ &referred                 ]( int const v ) { return referred += v;                                             } };
+
+        Overloaded       modifiable{ i };
+        Overloaded const constant  { i };
+
+        static_assert( Ref::stored_inline<decltype( byThreeBytes )> );
+        static_assert( Ref::stored_inline<decltype( byTwoInts    )> );
+        static_assert( Ref::stored_inline<decltype( byTwoFloats  )> );
+        static_assert( Ref::stored_inline<WithOwnAssignment> && !std::is_trivially_copyable_v<WithOwnAssignment> );
+
+        EXPECT_EQ( call_with_5( byByte                 ),  5 * i );
+        EXPECT_EQ( call_with_5( byThreeBytes           ),  5 * i + 23 );
+        EXPECT_EQ( call_with_5( byTwoInts              ), 15 * i );
+        EXPECT_EQ( call_with_5( byTwoFloats            ),  5 * i );
+        EXPECT_EQ( call_with_5( byReference            ),  5 + i );
+        EXPECT_EQ( referred                             ,  5 + i );
+        EXPECT_EQ( call_with_5( modifiable             ),  5 + i );
+        EXPECT_EQ( call_with_5( constant               ),  5 - i );
+        EXPECT_EQ( call_with_5( WithOwnAssignment{ i } ),  5 + i );
+    }
 }

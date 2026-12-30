@@ -39,6 +39,23 @@ target_link_libraries( functionoid_vtable_attrs PRIVATE GTest::gtest_main Psi::F
 set_target_properties( functionoid_vtable_attrs PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/test" )
 add_test( NAME functionoid_vtable_attrs COMMAND functionoid_vtable_attrs )
 
+#   The headers must compile in projects that turn these warnings of GCC into
+# errors. Most of them need the optimizer, so it is on in every configuration.
+if ( CMAKE_CXX_COMPILER_ID STREQUAL "GNU" )
+    add_library( functionoid_gcc_warnings OBJECT gcc_warnings.cpp )
+    target_link_libraries( functionoid_gcc_warnings PRIVATE Psi::Functionoid )
+    target_compile_options( functionoid_gcc_warnings PRIVATE -O2
+        -Werror=shadow -Werror=strict-aliasing -Werror=uninitialized -Werror=maybe-uninitialized )
+
+    #   With -Os GCC uses the aliasing rules where it does not with -O2 and -O3: a
+    # target that is read through a pointer to another type loses captured values.
+    add_executable( functionoid_function_ref_small_code function_ref_test.cpp )
+    target_link_libraries( functionoid_function_ref_small_code PRIVATE GTest::gtest_main Psi::Functionoid )
+    target_compile_options( functionoid_function_ref_small_code PRIVATE -Os )
+    set_target_properties( functionoid_function_ref_small_code PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/test" )
+    add_test( NAME functionoid_function_ref_small_code COMMAND functionoid_function_ref_small_code )
+endif()
+
 #   Code that must not compile. The same source without the definition that makes
 # it wrong is built and run with the other tests, so that the failure is due to
 # that definition and not to a missing header.

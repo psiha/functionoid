@@ -880,9 +880,9 @@ protected:
     template <typename Constructor, typename ... Args>
     callable_base( no_eh_state_construction_trick_tag, Constructor const constructor, Args && ... args ) noexcept( noexcept( constructor( std::declval<callable_base &>(), std::forward<Args>( args )... ) ) )
     {
-        auto const & vtable( constructor( *this, std::forward<Args>( args )... ) );
+        auto const & functor_vtable( constructor( *this, std::forward<Args>( args )... ) );
         auto const p_stored_vtable{ vtable_slot( std::memory_order_relaxed ) }; // Clang ignores an assumption that contains a call
-        BOOST_ASSUME( p_stored_vtable == &vtable );
+        BOOST_ASSUME( p_stored_vtable == &functor_vtable );
     }
 
 	// destructor = trivial promises no target ever needs destroying (and the
