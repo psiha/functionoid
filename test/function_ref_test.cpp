@@ -81,7 +81,217 @@ static_assert( std::is_constructible_v<NoexceptRef, Wrapper> );
 
 } // namespace refusal
 
+// Which function_ref gives its target to another one.
+namespace copies {
+
+using NoexceptRef = psi::functionoid::function_ref<int( int ) noexcept>;
+using MayThrowRef = psi::functionoid::function_ref<int( int )>;
+using OtherRef    = psi::functionoid::function_ref<long( int )>;
+
+// a copy or a move, whatever the source is, is the trivial one
+template <typename Ref>
+bool constexpr copies_trivially
+{
+    std::is_trivially_constructible_v<Ref, Ref       & > &&
+    std::is_trivially_constructible_v<Ref, Ref const & > &&
+    std::is_trivially_constructible_v<Ref, Ref         > &&
+    std::is_trivially_constructible_v<Ref, Ref const   >
+};
+static_assert( copies_trivially<NoexceptRef> );
+static_assert( copies_trivially<MayThrowRef> );
+
+// noexcept may be dropped but not added
+static_assert( std::is_nothrow_constructible_v<MayThrowRef, NoexceptRef       & > );
+static_assert( std::is_nothrow_constructible_v<MayThrowRef, NoexceptRef const & > );
+static_assert( std::is_nothrow_constructible_v<MayThrowRef, NoexceptRef         > );
+static_assert( !std::is_constructible_v<NoexceptRef, MayThrowRef & > );
+static_assert( !std::is_constructible_v<NoexceptRef, MayThrowRef   > );
+static_assert( !MayThrowRef{ NoexceptRef{} } );
+static_assert( MayThrowRef::make_c_callback( MayThrowRef{} ).first  == nullptr );
+static_assert( MayThrowRef::make_c_callback( NoexceptRef{} ).second == nullptr );
+static_assert( NoexceptRef::make_c_callback( NoexceptRef{} ).second == nullptr );
+static_assert( !makes_c_callback<NoexceptRef, MayThrowRef & > );
+
+// another signature: the ref is borrowed like any other large callable
+static_assert( std::is_constructible_v<OtherRef, MayThrowRef & > );
+static_assert( !MayThrowRef::takes_target_of<OtherRef> );
+static_assert( !OtherRef   ::takes_target_of<MayThrowRef> );
+
+// a type that cannot be called is refused without a compile error
+static_assert( !std::is_constructible_v<MayThrowRef, int> );
+static_assert( !std::is_constructible_v<NoexceptRef, int> );
+
+} // namespace copies
+
+// Twice and three times the argument: two targets to tell apart, one stored in
+// the data word and one borrowed.
+struct Multiply
+{
+    int factor;
+    int operator()( int const v ) const noexcept { return v * factor; }
+};
+struct LargeMultiply
+{
+    int factor;
+    void * unused[ 2 ]{};
+    int operator()( int const v ) const noexcept { return v * factor; }
+};
+
+// Keeps a ref that it got by value, the way a class stores a callback.
+template <typename Ref>
+struct Keeper
+{
+    Ref member;
+    explicit Keeper( Ref parameter ) noexcept : member{ parameter } {}
+};
+
+// The ref in the result outlives the parameter it is made from.
+template <typename Ref, typename Source>
+[[ gnu::noinline ]] Keeper<Ref> keep( Source parameter ) noexcept { return Keeper<Ref>{ parameter }; }
+
+[[ gnu::noinline ]] int call_c_pair( std::pair<void *, int (*)( void *, int )> const pair, int const v ) { return pair.second( pair.first, v ); }
+
 } // namespace
+
+// A copy refers to the target of its source, not to the source.
+TEST( FunctionRefTest, CopyTakesOverTheTarget )
+{
+    using Ref = psi::functionoid::function_ref<int( int )>;
+
+    LargeMultiply const twice{ 2 };
+    LargeMultiply const thrice{ 3 };
+    static_assert( !Ref::stored_inline<LargeMultiply> );
+
+    Ref source{ twice };
+
+    Ref braced         { source };
+    Ref fromConstRvalue{ static_cast<Ref const &&>( source ) };
+    Ref moved          { std::move( source ) };
+
+    Ref copyInitialized = source;
+
+    Ref assigned;
+    assigned = source;
+
+    source = Ref{ thrice };
+
+    EXPECT_EQ( braced         ( 5 ), 10 );
+    EXPECT_EQ( copyInitialized( 5 ), 10 );
+    EXPECT_EQ( fromConstRvalue( 5 ), 10 );
+    EXPECT_EQ( moved          ( 5 ), 10 );
+    EXPECT_EQ( assigned       ( 5 ), 10 );
+    EXPECT_EQ( source         ( 5 ), 15 );
+}
+
+TEST( FunctionRefTest, KeptParameterOutlivesIt )
+{
+    using Ref = psi::functionoid::function_ref<int( int )>;
+
+    LargeMultiply const large{ 2 };
+
+    auto const borrowing{ keep<Ref>( Ref{ large         } ) };
+    auto const owning   { keep<Ref>( Ref{ Multiply{ 3 } } ) };
+
+    EXPECT_EQ( borrowing.member( 5 ), 10 );
+    EXPECT_EQ( owning   .member( 5 ), 15 );
+
+    // Copying a Keeper that is not const also considers its constructor from a ref.
+    auto       keeper{ borrowing };
+    auto const copy  { keeper };
+    keeper = owning;
+    EXPECT_EQ( copy  .member( 5 ), 10 );
+    EXPECT_EQ( keeper.member( 5 ), 15 );
+}
+
+TEST( FunctionRefTest, DroppingNoexceptTakesOverTheTarget )
+{
+    using Ref         = psi::functionoid::function_ref<int( int )>;
+    using NoexceptRef = psi::functionoid::function_ref<int( int ) noexcept>;
+
+    LargeMultiply const large{ 2 };
+
+    NoexceptRef source   { large  };
+    Ref         converted{ source };
+    auto const  kept     { keep<Ref>( NoexceptRef{ Multiply{ 3 } } ) };
+
+    source = NoexceptRef{ Multiply{ 4 } };
+
+    EXPECT_EQ( converted  ( 5 ), 10 );
+    EXPECT_EQ( kept.member( 5 ), 15 );
+}
+
+// A class derived from a function_ref converts to it like to any other base.
+TEST( FunctionRefTest, DerivedRefGivesItsTarget )
+{
+    using Ref         = psi::functionoid::function_ref<int( int )>;
+    using NoexceptRef = psi::functionoid::function_ref<int( int ) noexcept>;
+    struct Derived         : Ref         { using Ref        ::Ref;         };
+    struct NoexceptDerived : NoexceptRef { using NoexceptRef::NoexceptRef; };
+
+    LargeMultiply const large{ 2 };
+
+    auto const kept        { keep<Ref>( Derived        { large } ) };
+    auto const keptNoexcept{ keep<Ref>( NoexceptDerived{ large } ) };
+
+    Derived    source{ large };
+    auto const pair  { Ref::make_c_callback( source ) };
+    source = Derived{ Multiply{ 3 } };
+
+    EXPECT_EQ( kept        .member( 5 ), 10 );
+    EXPECT_EQ( keptNoexcept.member( 5 ), 10 );
+    EXPECT_EQ( call_c_pair( pair   , 5 ), 10 );
+}
+
+TEST( FunctionRefTest, CCallbackOfARefRefersToItsTarget )
+{
+    using Ref         = psi::functionoid::function_ref<int( int )>;
+    using NoexceptRef = psi::functionoid::function_ref<int( int ) noexcept>;
+
+    LargeMultiply const large{ 2 };
+
+    Ref         source        { large };
+    NoexceptRef noexceptSource{ large };
+
+    auto const pair        { Ref::make_c_callback( source         ) };
+    auto const fromNoexcept{ Ref::make_c_callback( noexceptSource ) };
+
+    source         = Ref        { Multiply{ 3 } };
+    noexceptSource = NoexceptRef{ Multiply{ 3 } };
+
+    EXPECT_EQ( call_c_pair( pair        , 5 ), 10 );
+    EXPECT_EQ( call_c_pair( fromNoexcept, 5 ), 10 );
+}
+
+// A ref of another signature is borrowed: it calls what that one holds.
+TEST( FunctionRefTest, RefOfAnotherSignatureIsBorrowed )
+{
+    using Ref      = psi::functionoid::function_ref<int( int )>;
+    using OtherRef = psi::functionoid::function_ref<long( int )>;
+
+    LargeMultiply const large{ 2 };
+
+    Ref      source{ large  };
+    OtherRef other { source };
+
+    source = Ref{ Multiply{ 3 } };
+
+    EXPECT_EQ( other( 5 ), 15 );
+}
+
+// The wrapper stores a small lvalue by value: for a ref, a copy of the ref.
+TEST( FunctionRefTest, TunnelingWrapperHoldsACopyOfTheRef )
+{
+    using Ref = psi::functionoid::function_ref<int( int )>;
+
+    LargeMultiply const large{ 2 };
+    Ref source{ large };
+
+    auto const wrapper{ Ref::make_exception_tunneling_callable( source ) };
+
+    source = Ref{ Multiply{ 3 } };
+
+    EXPECT_EQ( wrapper( 5 ), 10 );
+}
 
 TEST( FunctionRefTest, InvokesBoundLambda )
 {

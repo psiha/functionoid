@@ -17,6 +17,7 @@
 ////////////////////////////////////////////////////////////////////////////////
 #include <boost/assert.hpp>
 
+#include <concepts>
 #include <cstring>
 #include <exception>
 #include <functional>
@@ -36,6 +37,19 @@ class [[ clang::trivial_abi ]] function_ref<R( Args... ) noexcept( ne )>
 public:
     constexpr function_ref() = default;
 
+    /// Whether \c F is a \c function_ref whose target this one can take over as
+    /// it is: one of this type, or, for a signature that may throw, one of the
+    /// same signature with \c noexcept, or a class derived from either (its own
+    /// call operator, if any, is not used). A \c function_ref of any other signature
+    /// is a callable like any other: this one refers to that object, which has
+    /// to outlive it, and calls whatever it holds at the time of the call.
+    template <typename F>
+    static bool constexpr takes_target_of
+    {
+        std::derived_from<std::remove_cvref_t<F>, function_ref> ||
+        std::derived_from<std::remove_cvref_t<F>, function_ref<R( Args... ) noexcept>>
+    };
+
     /// Whether \c make_c_callback stores \c F by value in the data word instead
     /// of pointing at the caller's object — i.e. whether this ref borrows at all.
     template <typename F>
@@ -45,15 +59,21 @@ public:
         ( sizeof( std::remove_reference_t<F> ) <= sizeof( void * ) )
     };
 
+    /// Whether \c F can be called with this signature. False, and not an error,
+    /// for a type that is no callable: overload resolution also asks about such
+    /// types, for example when a class with a constructor that takes a
+    /// \c function_ref is copied.
     template <typename F>
     static bool constexpr invocable_as
-    { noexcept( std::declval<F &>()( std::declval<Args>()... ) ) >= ne };
+    {
+        requires { requires( noexcept( std::declval<F &>()( std::declval<Args>()... ) ) >= ne ); }
+    };
 
     /// Borrowing overload: the target stays where the caller put it, so it must
     /// outlive this ref — hence \c lifetimebound.
     template <typename F>
     function_ref( F && callable [[ clang::lifetimebound ]] ) noexcept
-    requires ( invocable_as<F> && !stored_inline<F> )
+    requires ( !takes_target_of<F> && invocable_as<F> && !stored_inline<F> )
     {
         bind( callable );
     }
@@ -65,9 +85,21 @@ public:
     /// `[[clang::lifetimebound]]` cannot be applied conditionally.
     template <typename F>
     function_ref( F && callable ) noexcept
-    requires ( invocable_as<F> && stored_inline<F> )
+    requires ( !takes_target_of<F> && invocable_as<F> && stored_inline<F> )
     {
         bind( callable );
+    }
+
+    /// Takes over the target of a \c function_ref of the \c noexcept signature.
+    /// Copies and moves of this type are the implicit, trivial ones. The result
+    /// refers to what \c other refers to, which \c lifetimebound tells the compiler.
+    template <std::derived_from<function_ref<R( Args... ) noexcept>> Source>
+    constexpr function_ref( Source const other [[ clang::lifetimebound ]] ) noexcept
+    requires ( !ne )
+    {
+        function_ref<R( Args... ) noexcept> const & source{ other };
+        function_ = source.function_;
+        data_     = source.data_;
     }
 
     template <typename... CallArgs>
@@ -78,7 +110,7 @@ public:
         return function_( data_, std::forward<CallArgs>( args )... );
     }
 
-    explicit operator bool() const noexcept { return function_ != nullptr; }
+    explicit constexpr operator bool() const noexcept { return function_ != nullptr; }
 
     /// Wraps a potentially-throwing callable for export through a `noexcept`
     /// C-style or embedder callback. Exceptions are captured in \c exception;
@@ -154,7 +186,7 @@ public:
     /// \endcode
     template <typename F>
     static auto make_c_callback( F && callable [[ clang::lifetimebound ]] ) noexcept
-    requires ( invocable_as<F> && !stored_inline<F> )
+    requires ( !takes_target_of<F> && invocable_as<F> && !stored_inline<F> )
     {
         using Callable = std::remove_reference_t<F>;
         return std::pair{
@@ -163,6 +195,17 @@ public:
                 return ( *static_cast<Callable *>( pF ) )( std::forward<Args>( args )... );
             }
         };
+    }
+
+    /// The pair of a \c function_ref whose target can be taken over: it refers to
+    /// what that one refers to and not to the object passed here. It is null for
+    /// an empty one.
+    template <typename Source>
+    static constexpr auto make_c_callback( Source const callable [[ clang::lifetimebound ]] ) noexcept
+    requires ( takes_target_of<Source> )
+    {
+        function_ref const ref{ callable };
+        return std::pair<void *, R (*)( void *, Args... ) noexcept( ne )>{ ref.data_, ref.function_ };
     }
 
     /// A temporary wrapper of this \c function_ref type is refused: the pair
@@ -195,6 +238,9 @@ public:
     }
 
 private:
+    template <typename>
+    friend class function_ref;
+
     template <typename F>
     void bind( F & callable ) noexcept
     {

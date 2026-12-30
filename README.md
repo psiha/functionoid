@@ -66,6 +66,14 @@ Optimizations beyond a naive vtable indirection:
 2. **Borrowed object** — otherwise the ref holds a pointer to the caller’s
    callable (lifetime is the caller’s responsibility, as with `function_ref`).
 
+A copy or a move of a `function_ref` takes over its target, as does a
+`function_ref<R(Args...)>` made from a `function_ref<R(Args...) noexcept>`. The
+same holds for a source of a class derived from one of these. A
+`function_ref` of any other signature (another return or parameter type, even a
+convertible one) is a callable like any other: the new ref refers to that object,
+which has to outlive it, and calls whatever it holds at the time of the call.
+`std::function_ref` requires the copy and the dropped `noexcept`.
+
 ### Exception tunneling (C / V8 / other `noexcept` APIs)
 
 Many foreign interfaces only accept **`noexcept` function pointers** — C
@@ -91,8 +99,10 @@ wrapper.check_failure();
 signature is `noexcept`, nor for a temporary wrapper of the same `Ref`. The
 pointer it returns refers to the callable passed to it, unless the callable is
 trivially copyable and fits in a `void *`: keep that object alive for as long as
-the callback can be called. The wrapper in turn refers to an lvalue that is
-large, const or not nothrow copyable.
+the callback can be called. Given a `function_ref` whose target can be taken
+over (see above), it returns the pair of that ref, which refers to what the ref
+refers to, and two null pointers for an empty one. The wrapper in turn refers to
+an lvalue that is large, const or not nothrow copyable.
 
 ## Quick start (standalone)
 
