@@ -881,7 +881,8 @@ protected:
     callable_base( no_eh_state_construction_trick_tag, Constructor const constructor, Args && ... args ) noexcept( noexcept( constructor( std::declval<callable_base &>(), std::forward<Args>( args )... ) ) )
     {
         auto const & vtable( constructor( *this, std::forward<Args>( args )... ) );
-        BOOST_ASSUME( vtable_slot( std::memory_order_relaxed ) == &vtable );
+        auto const p_stored_vtable{ vtable_slot( std::memory_order_relaxed ) }; // Clang ignores an assumption that contains a call
+        BOOST_ASSUME( p_stored_vtable == &vtable );
     }
 
 	// destructor = trivial promises no target ever needs destroying (and the
@@ -1050,7 +1051,8 @@ protected:
         auto const same_traits{ std::is_convertible_v<std::decay_t<FunctionObj> *, callable_base const *> };
         if constexpr ( same_traits )
         {
-		    BOOST_ASSUME( &functor_vtable == f.vtable_slot( std::memory_order_relaxed ) );
+            auto const p_source_vtable{ f.vtable_slot( std::memory_order_relaxed ) }; // Clang ignores an assumption that contains a call
+            BOOST_ASSUME( &functor_vtable == p_source_vtable );
             // Not every assignment below has taken the target out of the source
             // before it overwrites or destroys that of this callable.
             if constexpr ( Traits::self_assignment )
