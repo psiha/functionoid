@@ -39,6 +39,14 @@ target_link_libraries( functionoid_vtable_attrs PRIVATE GTest::gtest_main Psi::F
 set_target_properties( functionoid_vtable_attrs PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/test" )
 add_test( NAME functionoid_vtable_attrs COMMAND functionoid_vtable_attrs )
 
+#   The headers must compile in projects that turn these warnings of GCC into
+# errors. Most of them need the optimizer, so it is on in every configuration.
+if ( CMAKE_CXX_COMPILER_ID STREQUAL "GNU" )
+    add_library( functionoid_gcc_warnings OBJECT gcc_warnings.cpp )
+    target_link_libraries( functionoid_gcc_warnings PRIVATE Psi::Functionoid )
+    target_compile_options( functionoid_gcc_warnings PRIVATE -O2 -Werror=shadow )
+endif()
+
 #   Code that must not compile. The same source without the definition that makes
 # it wrong is built and run with the other tests, so that the failure is due to
 # that definition and not to a missing header.
