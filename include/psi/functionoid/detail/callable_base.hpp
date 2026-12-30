@@ -277,9 +277,8 @@ public:
 
     static void clone( function_buffer_base const & __restrict in_buffer, function_buffer_base & __restrict out_buffer )
     {
-        BOOST_ASSERT( ( out_buffer.trivial_heap_obj.ptr  == 0 ) || ( out_buffer.trivial_heap_obj.ptr  == reinterpret_cast<void const *>( -1 ) ) );
-        BOOST_ASSERT( ( out_buffer.trivial_heap_obj.size == 0 ) || ( out_buffer.trivial_heap_obj.size == static_cast     <std::size_t >( -1 ) ) );
-
+        // out_buffer has no target, so nothing is known about its bytes: a target
+        // whose constructor has thrown or one that is gone may have left them.
         auto const storage_size( in_buffer.trivial_heap_obj.size );
         out_buffer.trivial_heap_obj.ptr  = trivial_allocator{}.allocate( storage_size );
         out_buffer.trivial_heap_obj.size = storage_size;
@@ -1023,6 +1022,18 @@ protected:
 	template <typename Callable>
 	static bool constexpr is_nothrow_callable_source{ noexcept( std::declval<callable_base &>().assign_functionoid_direct( std::declval<Callable>(), std::declval<vtable const &>() ) ) };
 
+	/// The direct assignments do not destroy the current target.
+	void assert_no_target( [[ maybe_unused ]] vtable const & empty_handler_vtable ) const noexcept
+	{
+		BOOST_ASSERT_MSG
+		(
+			( this->vtable_slot( std::memory_order_relaxed ) == &empty_handler_vtable ) ||
+			// just being constructed/inside a no_eh_state_construction_trick constructor in a debug build:
+			( this->vtable_slot( std::memory_order_relaxed ) == invalid_ptr ),
+			"a direct assignment needs an EMPTY callable - re-arming races its readers"
+		);
+	}
+
 	// Assignment from another functionoid.
 	template <bool direct, typename EmptyHandler, typename FunctionObj, typename Allocator>
 		requires is_a_callable<FunctionObj>
@@ -1040,24 +1051,33 @@ protected:
         if constexpr ( same_traits )
         {
 		    BOOST_ASSUME( &functor_vtable == f.vtable_slot( std::memory_order_relaxed ) );
+            // Not every assignment below has taken the target out of the source
+            // before it overwrites or destroys that of this callable.
+            if constexpr ( Traits::self_assignment )
+            {
+                if ( BOOST_UNLIKELY( &f == this ) )
+                    return;
+            }
+            else
+            {
+                BOOST_ASSERT_MSG( &f != this, "a callable is assigned to itself without Traits::self_assignment" );
+            }
+        }
+        else
+        if ( f.empty() )
+        {
+            // The empty vtable of the source is not the one that empty() of this
+            // callable knows, and it has the empty handler of the source.
+            this->clear<direct, EmptyHandler>( empty_handler_vtable, publish );
+            return;
         }
 		if constexpr ( direct )
 		{
-		    BOOST_ASSUME( &f != static_cast<callable_tag const *>( this ) );
-			BOOST_ASSERT
-            (
-                ( this->vtable_slot( std::memory_order_relaxed ) == &empty_handler_vtable ) ||
-                // just being constructed/inside a no_eh_state_construction_trick constructor in a debug build:
-                ( this->vtable_slot( std::memory_order_relaxed ) == invalid_ptr )
-            );
+			assert_no_target( empty_handler_vtable );
 			assign_functionoid_direct( std::forward<FunctionObj>( f ), empty_handler_vtable, publish );
 		}
 		else
 		{
-            // guard against self-assignment where pre-destruction could 'bug up' the process
-            if constexpr ( same_traits && ( Traits::destructor != support_level::trivial ) )
-                if ( BOOST_UNLIKELY( &f == this ) )
-                    return;
 			assign_functionoid_guarded<EmptyHandler>( std::forward<FunctionObj>( f ), empty_handler_vtable, publish );
 		}
 	}
@@ -1089,7 +1109,7 @@ protected:
 			// functionoid.hpp as to why a null vtable is allowed and expected
 			// here.
 			//                                    (02.11.2010.) (Domagoj Saric)
-			BOOST_ASSERT( this->vtable_slot( std::memory_order_relaxed ) == &empty_handler_vtable || /*just being constructed/inside a no_eh_state_construction_trick constructor in a debug build:*/ this->vtable_slot( std::memory_order_relaxed ) == invalid_ptr );
+			assert_no_target( empty_handler_vtable );
 			using functor_manager = detail::functor_manager<std::remove_cvref_t<FunctionObj>, Allocator, buffer>;
 			functor_manager::assign( std::forward<FunctionObj>( f ), this->functor_, a );
 			this->store_vtable( functor_vtable, publish );

@@ -20,7 +20,6 @@
 #include "functionoid_fwd.hpp"
 #include "policies.hpp"
 
-#include <boost/assert.hpp>
 
 #include <cstdint>
 #include <functional>
@@ -209,7 +208,8 @@ public: // Public function interface.
     /// makes a concurrent empty( memory_order_acquire ) observer see a target
     /// that is fully constructed.
     ///   \pre The callable is EMPTY (otherwise its old target is also never
-    /// destroyed), and f is another object. This overload ARMS a callable exactly
+    /// destroyed), or f is the callable itself and Traits::self_assignment is
+    /// set, which changes nothing. This overload ARMS a callable exactly
     /// once; it is not a general ordered assignment, and the restriction is
     /// the mechanism's, not an implementation shortcut:
     ///   * A release store publishes the writes that PRECEDE it. Re-arming an
@@ -232,14 +232,12 @@ public: // Public function interface.
     template <typename F>
     void assign( F && f, std::memory_order const publish )
     {
-        BOOST_ASSERT_MSG( this->empty(), "ordered assign arms an EMPTY callable - re-arming races its readers" );
         this->do_assign<true>( std::forward<F>( f ), publish_order{ publish } );
     }
 
     template <typename F, typename Allocator>
     void assign( F && f, Allocator const a, std::memory_order const publish )
     {
-        BOOST_ASSERT_MSG( this->empty(), "ordered assign arms an EMPTY callable - re-arming races its readers" );
         this->do_assign<true>( std::forward<F>( f ), a, publish_order{ publish } );
     }
 
