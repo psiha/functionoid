@@ -56,6 +56,7 @@ function( add_must_fail_test right wrong definition source )
 endfunction()
 add_must_fail_test( right_signature wrong_signature WRONG_SIGNATURE wrong_signature_must_fail.cpp )
 add_must_fail_test( taking_a_copy   leaking_move    LEAKING_MOVE    leaking_move_must_fail.cpp    )
+add_must_fail_test( source_with_same_signature source_with_other_signature OTHER_SIGNATURE other_signature_must_fail.cpp )
 
 # Module correctness smoke test (module.cmake, PSI_FUNCTIONOID_MODULE) — only built when the
 # option is on, so it adds nothing to the default (off) CI matrix.
