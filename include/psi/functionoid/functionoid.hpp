@@ -312,8 +312,14 @@ private:
 	//  The source's *current* vtable is also precisely the value assign()'s
 	// is_a_callable overload assumes it is given (its same-Traits
 	// BOOST_ASSUME( &functor_vtable == f.p_vtable_ )).
+	//  The invoke entry of that vtable is called with the signature of this
+	// callable, so the source must have the same one.
     template <typename Allocator, typename ActualFunctor, typename StoredFunctor>
-        requires function_base::template is_a_callable<StoredFunctor>
+        requires
+        (
+            function_base::template is_a_callable<StoredFunctor> &&
+            std::is_same_v<typename StoredFunctor::signature_type, signature_type>
+        )
     static vtable_type const & vtable_for_functor( StoredFunctor const & functor )
     {
         static_assert( std::is_base_of_v<std::remove_reference_t<StoredFunctor>, std::remove_reference_t<ActualFunctor>> );
