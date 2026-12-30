@@ -19,6 +19,7 @@
 
 #include <cstring>
 #include <exception>
+#include <functional>
 #include <memory>
 #include <type_traits>
 #include <utility>
@@ -109,17 +110,35 @@ public:
         }
     }; // struct exception_tunneling_callable
 
+    /// Whether \c make_exception_tunneling_callable stores \c F by value: a
+    /// temporary, a function (as a pointer), or a small, non const lvalue that
+    /// copies without throwing. It refers to every other lvalue.
     template <typename F>
-    static auto make_exception_tunneling_callable( F && f [[ clang::lifetimebound ]] ) noexcept
+    static bool constexpr owned_by_wrapper
     {
-        using Callable = std::remove_reference_t<F>;
+        !std::is_lvalue_reference_v<F> ||
+        (
+            !std::is_const_v<std::remove_reference_t<F>> &&
+            std::is_nothrow_constructible_v<std::decay_t<F>, F> &&
+            ( sizeof( std::decay_t<F> ) < 4 * sizeof( void * ) )
+        )
+    };
 
-        return exception_tunneling_callable<
-            std::conditional_t<
-                noexcept( auto{ std::forward<F>( f ) } ) && ( sizeof( f ) < 4 * sizeof( void * ) ),
-                Callable, F
-            >
-        >{ std::forward<F>( f ) };
+    /// Borrowing overload: the callable has to outlive the wrapper.
+    template <typename F>
+    static auto make_exception_tunneling_callable( F && callable [[ clang::lifetimebound ]] ) noexcept
+    requires ( !owned_by_wrapper<F> )
+    {
+        // A member cannot be both mutable and a reference.
+        return exception_tunneling_callable<std::reference_wrapper<std::remove_reference_t<F>>>{ callable };
+    }
+
+    /// Owning overload, without \c lifetimebound, as with the constructors.
+    template <typename F>
+    static auto make_exception_tunneling_callable( F && callable ) noexcept
+    requires ( owned_by_wrapper<F> )
+    {
+        return exception_tunneling_callable<std::decay_t<F>>{ std::forward<F>( callable ) };
     }
 
     /// Builds the `(data, noexcept thunk)` pair stored in this ref. The bytes of

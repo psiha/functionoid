@@ -2,11 +2,38 @@
 
 #include <gtest/gtest.h>
 
+#include <array>
+#include <memory>
+#include <stdexcept>
 #include <type_traits>
 
 namespace {
 
 int g_value{ 0 };
+
+// Stands in for a C API: it takes a noexcept function and a word to pass to it.
+[[ gnu::noinline ]] int c_api( int (* const callback)( void *, int ) noexcept, void * const data, int const argument ) noexcept
+{
+    return callback( data, argument );
+}
+
+// The wrapper is a variable of the caller: it lives as long as the C API needs
+// it and keeps the exception until check_failure().
+template <typename F>
+int call_through_c_api( F && callable, int const argument )
+{
+    using Ref = psi::functionoid::function_ref<int( int ) noexcept>;
+
+    auto       wrapper { Ref::make_exception_tunneling_callable( std::forward<F>( callable ) ) };
+    auto const callback{ Ref::make_c_callback( wrapper ) };
+    auto const result  { c_api( callback.second, callback.first, argument ) };
+    wrapper.check_failure();
+    return result;
+}
+
+void throw_if_negative( int const value ) { if ( value < 0 ) throw std::runtime_error{ "negative" }; }
+
+int function_that_throws( int const value ) { throw_if_negative( value ); return value; }
 
 } // namespace
 
@@ -127,4 +154,40 @@ TEST( FunctionRefTest, InlineStoredCapturesReadBack )
         EXPECT_EQ( call_with_5( constant               ),  5 - i );
         EXPECT_EQ( call_with_5( WithOwnAssignment{ i } ),  5 + i );
     }
+}
+
+// The callables a tunneling wrapper takes: it owns some and refers to others.
+TEST( FunctionRefTest, ThrowingCallableThroughCApi )
+{
+    int offset{ 100 };
+
+    auto       small     { [ &offset ]( int const v ) { throw_if_negative( v ); return v + offset; } };
+    auto const constSmall{ small };
+    auto       large     { [ &offset, calls = std::array<int, 16>{} ]( int const v ) mutable
+                           { throw_if_negative( v ); return v + offset + ++calls[ 0 ]; } };
+    struct MoveOnly
+    {
+        std::unique_ptr<int> offset;
+        int operator()( int const v ) { throw_if_negative( v ); return v + *offset; }
+    } moveOnly{ std::make_unique<int>( 100 ) };
+
+    EXPECT_EQ   ( call_through_c_api( small     ,  1 ), 101 );
+    EXPECT_THROW( call_through_c_api( small     , -1 ), std::runtime_error );
+    EXPECT_EQ   ( call_through_c_api( constSmall,  2 ), 102 );
+    EXPECT_THROW( call_through_c_api( constSmall, -1 ), std::runtime_error );
+    // the wrapper refers to these two, so their state is the caller's
+    EXPECT_EQ   ( call_through_c_api( large     ,  1 ), 102 );
+    EXPECT_EQ   ( call_through_c_api( large     ,  1 ), 103 );
+    EXPECT_THROW( call_through_c_api( large     , -1 ), std::runtime_error );
+    EXPECT_EQ   ( call_through_c_api( moveOnly  ,  3 ), 103 );
+    EXPECT_THROW( call_through_c_api( moveOnly  , -1 ), std::runtime_error );
+
+    // a function, kept as a pointer
+    EXPECT_EQ   ( call_through_c_api( function_that_throws,  5 ), 5 );
+    EXPECT_THROW( call_through_c_api( function_that_throws, -1 ), std::runtime_error );
+
+    // temporaries, which the wrapper owns
+    EXPECT_EQ   ( call_through_c_api( []( int const v ) { throw_if_negative( v ); return v; }, 4 ), 4 );
+    EXPECT_EQ   ( call_through_c_api( MoveOnly{ std::make_unique<int>( 10 ) }, 4 ), 14 );
+    EXPECT_THROW( call_through_c_api( MoveOnly{ std::make_unique<int>( 10 ) }, -4 ), std::runtime_error );
 }
