@@ -35,6 +35,52 @@ void throw_if_negative( int const value ) { if ( value < 0 ) throw std::runtime_
 
 int function_that_throws( int const value ) { throw_if_negative( value ); return value; }
 
+template <typename Ref, typename F>
+concept makes_c_callback = requires( F && callable ) { Ref::make_c_callback( std::forward<F>( callable ) ); };
+
+// What make_c_callback() refuses: a callable that may throw, for a noexcept
+// signature. The pair would point to a wrapper that is gone on return.
+namespace refusal {
+
+using NoexceptRef = psi::functionoid::function_ref<int( int ) noexcept>;
+using MayThrowRef = psi::functionoid::function_ref<int( int )>;
+
+struct Small       { int operator()( int v ) const { return v; } };
+struct Large       { void * data[ 8 ]{}; int operator()( int v ) const { return v; } };
+struct NoexceptLarge { void * data[ 8 ]{}; int operator()( int v ) const noexcept { return v; } };
+using Captureless = decltype( []( int v ) { return v; } );
+using NoexceptCaptureless = decltype( []( int v ) noexcept { return v; } );
+using Wrapper = decltype( NoexceptRef::make_exception_tunneling_callable( std::declval<Large &>() ) );
+
+static_assert( !makes_c_callback<NoexceptRef, Small         > );
+static_assert( !makes_c_callback<NoexceptRef, Small       & > );
+static_assert( !makes_c_callback<NoexceptRef, Small const & > );
+static_assert( !makes_c_callback<NoexceptRef, Large         > );
+static_assert( !makes_c_callback<NoexceptRef, Large       & > );
+static_assert( !makes_c_callback<NoexceptRef, Captureless   > );
+static_assert( !makes_c_callback<NoexceptRef, Captureless & > );
+static_assert( !makes_c_callback<NoexceptRef, int (*&)( int )> );
+
+// the same callables, for a signature that may throw
+static_assert( makes_c_callback<MayThrowRef, Small         > );
+static_assert( makes_c_callback<MayThrowRef, Large       & > );
+static_assert( makes_c_callback<MayThrowRef, Captureless   > );
+
+// callables that do not throw: stored in the word, or borrowed
+static_assert( makes_c_callback<NoexceptRef, NoexceptCaptureless   > );
+static_assert( makes_c_callback<NoexceptRef, NoexceptCaptureless & > );
+static_assert( makes_c_callback<NoexceptRef, NoexceptLarge       & > );
+static_assert( makes_c_callback<NoexceptRef, NoexceptLarge         > );
+static_assert( makes_c_callback<NoexceptRef, int (*)( int ) noexcept > );
+static_assert( makes_c_callback<NoexceptRef, Wrapper & > );
+static_assert( makes_c_callback<NoexceptRef, Wrapper const & > );
+
+// a temporary wrapper: only a constructor takes it, for a call in the same expression
+static_assert( !makes_c_callback<NoexceptRef, Wrapper> );
+static_assert( std::is_constructible_v<NoexceptRef, Wrapper> );
+
+} // namespace refusal
+
 } // namespace
 
 TEST( FunctionRefTest, InvokesBoundLambda )
@@ -215,4 +261,21 @@ TEST( FunctionRefTest, TunnelingWrapperConvertsTheResult )
     EXPECT_EQ   ( converting(  1 ), 3 );
     EXPECT_EQ   ( converting( -1 ), 0 );
     EXPECT_THROW( converting.check_failure(), std::runtime_error );
+}
+
+// A callable that does not throw goes to make_c_callback() as it is.
+TEST( FunctionRefTest, NoexceptCallableThroughCApi )
+{
+    using Ref = psi::functionoid::function_ref<int( int ) noexcept>;
+
+    // without captures: nothing is borrowed, so a temporary will do
+    auto const byValue{ Ref::make_c_callback( []( int const v ) noexcept { return v + 1; } ) };
+    EXPECT_EQ( c_api( byValue.second, byValue.first, 1 ), 2 );
+
+    // an lvalue that outlives the callback
+    int        calls   { 0 };
+    auto       large   { [ &calls, offsets = std::array<int, 16>{ 100 } ]( int const v ) noexcept { ++calls; return v + offsets[ 0 ]; } };
+    auto const borrowed{ Ref::make_c_callback( large ) };
+    EXPECT_EQ( c_api( borrowed.second, borrowed.first, 1 ), 101 );
+    EXPECT_EQ( calls, 1 );
 }

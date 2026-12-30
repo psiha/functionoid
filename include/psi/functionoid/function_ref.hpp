@@ -8,12 +8,12 @@
 /// are invoked through a pointer to the caller's object; lifetime stays external.
 ///
 /// \b Exception tunneling: C APIs, V8, and other embedder callbacks require
-/// `noexcept` function pointers and cannot propagate C++ exceptions. When the
-/// source callable may throw, `make_c_callback` wraps it in
-/// `exception_tunneling_callable`: the exported thunk is `noexcept`, catches
-/// into `std::exception_ptr`, returns a default `R` (or `void`), and the caller
-/// calls `check_failure()` after the foreign API returns to rethrow. See
-/// `make_exception_tunneling_callable` below.
+/// `noexcept` function pointers and cannot propagate C++ exceptions. A callable
+/// that may throw is first wrapped with `make_exception_tunneling_callable`, in
+/// a variable of the caller, and that wrapper is given to `make_c_callback`: the
+/// exported thunk is `noexcept`, the wrapper catches into `std::exception_ptr`
+/// and returns a default `R` (or `void`), and the caller calls
+/// `check_failure()` after the foreign API returns to rethrow.
 ////////////////////////////////////////////////////////////////////////////////
 #include <boost/assert.hpp>
 
@@ -55,7 +55,7 @@ public:
     function_ref( F && callable [[ clang::lifetimebound ]] ) noexcept
     requires ( invocable_as<F> && !stored_inline<F> )
     {
-        bind( std::forward<F>( callable ) );
+        bind( callable );
     }
 
     /// Copying overload: a trivially copyable callable that fits the data word is
@@ -67,7 +67,7 @@ public:
     function_ref( F && callable ) noexcept
     requires ( invocable_as<F> && stored_inline<F> )
     {
-        bind( std::forward<F>( callable ) );
+        bind( callable );
     }
 
     template <typename... CallArgs>
@@ -139,52 +139,66 @@ public:
         return exception_tunneling_callable<std::decay_t<F>>{ std::forward<F>( callable ) };
     }
 
-    /// Builds the `(data, noexcept thunk)` pair stored in this ref. The bytes of
-    /// trivial callables that fit in \c data_ are copied into it; otherwise the
-    /// thunk dereferences a pointer to the caller's object. Throwing callables
-    /// when \c ne is true are routed through \c exception_tunneling_callable.
+    /// Builds the `(data, thunk)` pair stored in this ref. The bytes of trivial
+    /// callables that fit in \c data_ are copied into it; otherwise the thunk
+    /// dereferences a pointer to the caller's object.
+    ///
+    /// A callable that may throw is refused for a \c noexcept signature: its
+    /// wrapper would be a temporary of this function, gone when the pair is used.
+    /// The caller keeps the wrapper instead:
+    /// \code
+    /// auto       wrapper { Ref::make_exception_tunneling_callable( callable ) };
+    /// auto const callback{ Ref::make_c_callback( wrapper ) };
+    /// c_api( callback.second, callback.first );
+    /// wrapper.check_failure();
+    /// \endcode
     template <typename F>
     static auto make_c_callback( F && callable [[ clang::lifetimebound ]] ) noexcept
+    requires ( invocable_as<F> && !stored_inline<F> )
     {
         using Callable = std::remove_reference_t<F>;
-        if constexpr ( noexcept( callable( std::declval<Args>()... ) ) >= ne ) {
-            if constexpr ( stored_inline<F> ) {
-                // The word is a void * and is read as one, so it gets the bytes of
-                // the callable (an empty one has none) and not the callable itself.
-                void * data{};
-                if constexpr ( !std::is_empty_v<Callable> ) {
-                    std::memcpy( &data, std::addressof( callable ), sizeof( callable ) );
-                }
-                return std::pair{
-                    data,
-                    []( void * f, Args... args ) noexcept( ne ) -> R {
-                        // A union starts without the callable: memcpy() creates it.
-                        // It copies the whole word: that is one register.
-                        union copy { copy() noexcept {} void * word; std::remove_const_t<Callable> target; } copied;
-                        std::memcpy( &copied.word, &f, sizeof( f ) );
-                        return static_cast<Callable &>( copied.target )( std::forward<Args>( args )... );
-                    }
-                };
-            } else {
-                return std::pair{
-                    const_cast<void *>( static_cast<void const *>( std::addressof( callable ) ) ),
-                    []( void * const pF, Args... args ) noexcept( ne ) -> R {
-                        return ( *static_cast<Callable *>( pF ) )( std::forward<Args>( args )... );
-                    }
-                };
+        return std::pair{
+            const_cast<void *>( static_cast<void const *>( std::addressof( callable ) ) ),
+            []( void * const pF, Args... args ) noexcept( ne ) -> R {
+                return ( *static_cast<Callable *>( pF ) )( std::forward<Args>( args )... );
             }
-        } else {
-            return make_c_callback(
-                make_exception_tunneling_callable( std::forward<F>( callable ) )
-            );
+        };
+    }
+
+    /// A temporary wrapper of this \c function_ref type is refused: the pair
+    /// would point to it, and nobody could call its \c check_failure().
+    template <typename Target>
+    static void make_c_callback( exception_tunneling_callable<Target> && ) = delete;
+
+    /// Copying overload, without \c lifetimebound, as with the constructors.
+    template <typename F>
+    static auto make_c_callback( F && callable ) noexcept
+    requires ( invocable_as<F> && stored_inline<F> )
+    {
+        using Callable = std::remove_reference_t<F>;
+        // The word is a void * and is read as one, so it gets the bytes of the
+        // callable (an empty one has none) and not the callable itself.
+        void * data{};
+        if constexpr ( !std::is_empty_v<Callable> ) {
+            std::memcpy( &data, std::addressof( callable ), sizeof( callable ) );
         }
+        return std::pair{
+            data,
+            []( void * f, Args... args ) noexcept( ne ) -> R {
+                // A union starts without the callable: memcpy() creates it.
+                // It copies the whole word: that is one register.
+                union copy { copy() noexcept {} void * word; std::remove_const_t<Callable> target; } copied;
+                std::memcpy( &copied.word, &f, sizeof( f ) );
+                return static_cast<Callable &>( copied.target )( std::forward<Args>( args )... );
+            }
+        };
     }
 
 private:
     template <typename F>
-    void bind( F && callable ) noexcept
+    void bind( F & callable ) noexcept
     {
-        auto const cb{ make_c_callback( std::forward<F>( callable ) ) };
+        auto const cb{ make_c_callback( callable ) };
         data_     = cb.first;
         function_ = static_cast<decltype( function_ )>( cb.second );
     }

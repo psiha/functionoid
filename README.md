@@ -72,12 +72,27 @@ Many foreign interfaces only accept **`noexcept` function pointers** — C
 callbacks, V8 embedder hooks, etc. C++ callables that may throw cannot be passed
 directly.
 
-When the source callable is not `noexcept`-compatible, `function_ref` wraps it in
-an **`exception_tunneling_callable`**: the exported callback is `noexcept`, catches
-all exceptions into a `std::exception_ptr`, returns a default-constructed `R`
-(or `void`), and the caller rethrows via **`check_failure()`** after the foreign
-call returns. See `make_exception_tunneling_callable` and `make_c_callback` in
-`include/psi/functionoid/function_ref.hpp`.
+A callable that may throw is wrapped in an **`exception_tunneling_callable`**,
+whose call is `noexcept`: it catches all exceptions into a `std::exception_ptr`,
+returns a default-constructed `R` (or `void`), and the caller rethrows with
+**`check_failure()`** after the foreign call returns. The wrapper is a variable
+of the caller, since the callback points to it:
+
+```cpp
+using Ref = psi::functionoid::function_ref<void( int ) noexcept>;
+
+auto       wrapper { Ref::make_exception_tunneling_callable( callable ) };
+auto const callback{ Ref::make_c_callback( wrapper ) }; // { void * data, function pointer }
+c_api_for_each( callback.second, callback.first );      // calls callback.second( callback.first, value )
+wrapper.check_failure();
+```
+
+`make_c_callback` does not compile for a callable that may throw when the
+signature is `noexcept`, nor for a temporary wrapper of the same `Ref`. The
+pointer it returns refers to the callable passed to it, unless the callable is
+trivially copyable and fits in a `void *`: keep that object alive for as long as
+the callback can be called. The wrapper in turn refers to an lvalue that is
+large, const or not nothrow copyable.
 
 ## Quick start (standalone)
 
